@@ -81,3 +81,91 @@ export async function theIntroDb(tmdbId, season, episode, dur = 0) {
   tidbCache.set(key, { at: Date.now(), data });
   return data;
 }
+
+// ---------- Numeracao do fornecedor x numeracao do TMDB (usada pela TheIntroDB) ----------
+// Animes longos (One Piece, Naruto...) costumam vir do fornecedor como "Temporada 1, EP 500" ou com o numero
+// corrido dentro de cada temporada (T2 EP 62), enquanto o TMDB divide em temporadas que recomecam no EP 1.
+// Quando a busca direta na TheIntroDB nao acha nada, o numero corrido do episodio e convertido para a
+// temporada/EP do TMDB pela quantidade de episodios de cada temporada.
+
+/** Numero corrido do episodio (1, 2, 3... desde o primeiro EP da serie, sem especiais/temporada 0). */
+export function absoluteNumber(episodes, ep) {
+  if (!ep || !(ep.season > 0) || !(ep.episode > 0)) return 0;
+  const bySeason = new Map();
+  for (const e of episodes || []) {
+    if (!(e.season > 0) || !(e.episode > 0)) continue;
+    const s = bySeason.get(e.season) || { min: Infinity, max: 0 };
+    s.min = Math.min(s.min, e.episode);
+    s.max = Math.max(s.max, e.episode);
+    bySeason.set(e.season, s);
+  }
+  const mine = bySeason.get(ep.season);
+  // Temporada que nao comeca no EP 1 (T2 EP 62): o fornecedor ja usa o numero corrido.
+  if (mine && mine.min > 1 && ep.season > 1) return ep.episode;
+  let before = 0;
+  for (const [s, v] of bySeason) if (s < ep.season) before += v.max;
+  return before + ep.episode;
+}
+
+/** Numero corrido -> { season, episode } do TMDB. counts: [{ season, count }] (temporadas > 0). */
+export function toTmdbNumber(counts, abs) {
+  let left = abs;
+  for (const c of [...(counts || [])].filter((x) => x.season > 0 && x.count > 0).sort((a, b) => a.season - b.season)) {
+    if (left <= c.count) return { season: c.season, episode: left };
+    left -= c.count;
+  }
+  return null;
+}
+
+const countsCache = new Map();
+
+/** Quantos episodios tem cada temporada da serie no TMDB (precisa de TMDB_API_KEY). Nunca lanca erro. */
+export async function tmdbSeasonCounts(tmdbId) {
+  const key = process.env.TMDB_API_KEY;
+  if (!key || !/^\d+$/.test(String(tmdbId || "")) || process.env.RTEC_NO_ONLINE_INFO === "1") return null;
+  const hit = countsCache.get(String(tmdbId));
+  if (hit && Date.now() - hit.at < 24 * 3600 * 1000) return hit.data;
+  let data = null;
+  try {
+    const q = new URLSearchParams();
+    if (key.length <= 40) q.set("api_key", key);
+    const res = await fetch(`https://api.themoviedb.org/3/tv/${tmdbId}?${q}`, {
+      signal: AbortSignal.timeout(5000),
+      headers: { Accept: "application/json", ...(key.length > 40 ? { Authorization: `Bearer ${key}` } : {}) },
+    });
+    if (res.ok) {
+      const d = await res.json();
+      data = (d.seasons || []).map((s) => ({ season: Number(s.season_number) || 0, count: Number(s.episode_count) || 0 })).filter((s) => s.season > 0 && s.count > 0);
+      if (!data.length) data = null;
+    }
+  } catch {
+    data = null;
+  }
+  if (countsCache.size > 2000) countsCache.clear();
+  countsCache.set(String(tmdbId), { at: Date.now(), data });
+  return data;
+}
+
+/**
+ * Marcas da TheIntroDB para um episodio do fornecedor: primeiro com a temporada/EP do fornecedor; sem
+ * resultado, com o numero convertido para o do TMDB (e, por garantia, o numero corrido na temporada do TMDB).
+ */
+export async function publicEpisodeMarks(tmdbId, episodes, ep, dur = 0, { lookup = theIntroDb, counts = tmdbSeasonCounts } = {}) {
+  const direct = await lookup(tmdbId, ep.season, ep.episode, dur);
+  if (direct) return direct;
+  const abs = absoluteNumber(episodes, ep);
+  if (!abs) return null;
+  const tried = new Set([`${ep.season}|${ep.episode}`]);
+  const tries = [];
+  const c = await counts(tmdbId);
+  const mapped = c ? toTmdbNumber(c, abs) : null;
+  if (mapped) {
+    tries.push([mapped.season, mapped.episode]);
+    tries.push([mapped.season, abs]); // temporadas do TMDB com numero corrido
+  }
+  tries.push([1, abs]);
+  const todo = tries.filter(([s, e]) => !tried.has(`${s}|${e}`) && tried.add(`${s}|${e}`));
+  // Em paralelo (cada consulta tem ate 5 s); vale a primeira da lista que achou algo.
+  const found = await Promise.all(todo.map(([s, e]) => lookup(tmdbId, s, e, dur).catch(() => null)));
+  return found.find(Boolean) || null;
+}

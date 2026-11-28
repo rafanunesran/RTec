@@ -17,7 +17,7 @@ import { episodeInfo, episodeOf, normTitle } from "./titlekey.js";
 import { createCatalog, sourceKey } from "./merge.js";
 import { hasDataKey, needsSeal, openUrl, sealUrl } from "./seal.js";
 import { getAgenda, leagueList, matchGames } from "./games.js";
-import { MARKS_V, RETRY_FAILED_MS, cleanMarks, markKey, neighbors, theIntroDb } from "./marks.js";
+import { MARKS_V, RETRY_FAILED_MS, cleanMarks, markKey, neighbors, publicEpisodeMarks } from "./marks.js";
 import { MONITOR_EVERY_MS, SLOW_MS, checkAll, cleanGroups, failoverMap, moveToSibling, originOf, swapOrigin, recordResults, sameNameServers, serverTargets, siblingsOf, summarize } from "./servermon.js";
 import { CHECK_EVERY_MS, alertList, alertTargets, checkAlerts, cleanSeries, markSeen, readSnap, setAlert } from "./epalerts.js";
 
@@ -2692,7 +2692,7 @@ export function createApp() {
       if (saved?.done && (saved.v >= MARKS_V || saved.intro)) return res.json({ marks: cleanMarks(saved) });
 
       const dur = Number(req.query.dur) || 0;
-      const publicMarks = () => seriesTmdbId(cat, seriesId, String(req.query.name || "")).then((id) => theIntroDb(id, season, episode, dur)).catch(() => null);
+      const publicMarks = () => seriesTmdbId(cat, seriesId, String(req.query.name || "")).then((id) => publicEpisodeMarks(id, episodes, ep, dur)).catch(() => null);
       const failedRecently = saved?.failed_at && Date.now() - saved.failed_at < RETRY_FAILED_MS;
       const nbs = neighbors(episodes, i);
       // quick=1: o player acabou de abrir o episodio. Responde so com o que ja existe (banco + base publica) e

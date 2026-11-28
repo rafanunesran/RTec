@@ -25,3 +25,43 @@ test("TheIntroDB: abertura, creditos e cena pos-creditos", () => {
   assert.equal(fromTheIntroDb({}), null);
   assert.equal(cleanMarks({ intro: [50, 40], credits: 0 }), null);
 });
+
+test("numero corrido do fornecedor vira temporada/EP do TMDB (One Piece)", async () => {
+  const { absoluteNumber, toTmdbNumber, publicEpisodeMarks } = await import("./marks.js");
+  // Fornecedor com tudo na temporada 1 (EP 1..1100)
+  const one = Array.from({ length: 1100 }, (_, i) => ({ season: 1, episode: i + 1 }));
+  assert.equal(absoluteNumber(one, { season: 1, episode: 500 }), 500);
+  // Fornecedor por temporadas que recomecam no EP 1
+  const split = [...Array.from({ length: 61 }, (_, i) => ({ season: 1, episode: i + 1 })), ...Array.from({ length: 16 }, (_, i) => ({ season: 2, episode: i + 1 }))];
+  assert.equal(absoluteNumber(split, { season: 2, episode: 3 }), 64);
+  // Fornecedor com numero corrido dentro da temporada (T2 EP 62..77)
+  const run = [...Array.from({ length: 61 }, (_, i) => ({ season: 1, episode: i + 1 })), ...Array.from({ length: 16 }, (_, i) => ({ season: 2, episode: 62 + i }))];
+  assert.equal(absoluteNumber(run, { season: 2, episode: 64 }), 64);
+  assert.equal(absoluteNumber(one, { season: 0, episode: 1 }), 0, "especiais ficam de fora");
+
+  const counts = [{ season: 1, count: 61 }, { season: 2, count: 16 }, { season: 3, count: 14 }];
+  assert.deepEqual(toTmdbNumber(counts, 1), { season: 1, episode: 1 });
+  assert.deepEqual(toTmdbNumber(counts, 61), { season: 1, episode: 61 });
+  assert.deepEqual(toTmdbNumber(counts, 62), { season: 2, episode: 1 });
+  assert.deepEqual(toTmdbNumber(counts, 80), { season: 3, episode: 3 });
+  assert.equal(toTmdbNumber(counts, 999), null);
+
+  // A TheIntroDB so conhece a T3 EP 3 do TMDB; o fornecedor chama de T1 EP 80.
+  const asked = [];
+  const lookup = async (id, s, e) => {
+    asked.push(`${s}x${e}`);
+    return s === 3 && e === 3 ? { intro: [40, 130], credits: null, post: false } : null;
+  };
+  const m = await publicEpisodeMarks("37854", one, { season: 1, episode: 80 }, 0, { lookup, counts: async () => counts });
+  assert.deepEqual(m, { intro: [40, 130], credits: null, post: false });
+  assert.equal(asked[0], "1x80", "primeiro tenta o numero do fornecedor");
+  // Achou direto: nao consulta mais nada.
+  asked.length = 0;
+  const direct = await publicEpisodeMarks("37854", split, { season: 3, episode: 3 }, 0, { lookup, counts: async () => counts });
+  assert.ok(direct);
+  assert.deepEqual(asked, ["3x3"]);
+  // Sem chave do TMDB: ainda tenta o numero corrido na temporada 1.
+  asked.length = 0;
+  assert.equal(await publicEpisodeMarks("37854", split, { season: 2, episode: 3 }, 0, { lookup, counts: async () => null }), null);
+  assert.deepEqual(asked, ["2x3", "1x64"]);
+});
