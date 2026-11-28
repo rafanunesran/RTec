@@ -32,6 +32,7 @@ import { boostSaved, saveBoost } from "@/lib/boost";
 import { restorePortrait } from "@/lib/orientation";
 import { setSystemBars } from "@/lib/systembars";
 import { tvNavigationOn, tvScreenOn } from "@/lib/tvnav";
+import SeekPreview from "@/components/player/SeekPreview";
 
 const fsElement = () =>
   document.fullscreenElement ?? (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement ?? null;
@@ -142,6 +143,8 @@ export default function PlayerOverlay({
   const playRef = useRef<HTMLButtonElement>(null);
   const switchAt = useRef<{ id: string; at: number } | null>(null); // trocou de versao: segue do mesmo ponto
   const seekRef = useRef<HTMLInputElement>(null);
+  const dragging = useRef(false); // dedo/mouse segurando o ponto da barra de tempo
+  const previewStop = useRef<(() => void) | null>(null); // fecha a miniatura antes de pular o video
 
   const say = (msg: string) => {
     setNotice(msg);
@@ -193,6 +196,7 @@ export default function PlayerOverlay({
     setScrub(t);
     clearTimeout(scrubTimer.current);
     scrubTimer.current = setTimeout(() => {
+      previewStop.current?.();
       seekTo(t);
       setScrub(null);
     }, wait);
@@ -724,6 +728,7 @@ export default function PlayerOverlay({
             <div className="flex items-center gap-3">
               <span className="w-16 shrink-0 text-right text-xs tabular-nums sm:text-sm">{clock(pos)}</span>
               <div className="relative flex h-6 flex-1 items-center">
+                {canSeek && <SeekPreview time={scrub} dur={st.dur} video={video} label={clock} tv={tv} stopRef={previewStop} />}
                 <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-white/25">
                   <div className="h-full rounded-full bg-brand" style={{ width: `${st.dur ? (pos / st.dur) * 100 : 0}%` }} />
                 </div>
@@ -735,8 +740,17 @@ export default function PlayerOverlay({
                   step={1}
                   value={Math.min(pos, st.dur || 1)}
                   disabled={!canSeek}
-                  onChange={(e) => scrubTo(Number(e.target.value), 300)}
-                  onPointerUp={() => scrub !== null && scrubTo(scrub, 0)}
+                  // Arrastando com o dedo/mouse: so pula ao soltar (a miniatura mostra a cena enquanto isso).
+                  onPointerDown={() => (dragging.current = true)}
+                  onChange={(e) => scrubTo(Number(e.target.value), dragging.current ? 5000 : 300)}
+                  onPointerUp={() => {
+                    dragging.current = false;
+                    if (scrub !== null) scrubTo(scrub, 0);
+                  }}
+                  onPointerCancel={() => {
+                    dragging.current = false;
+                    if (scrub !== null) scrubTo(scrub, 0);
+                  }}
                   aria-label="Barra de tempo"
                   aria-valuetext={`${clock(pos)} de ${clock(st.dur)}`}
                   className="seek-range relative h-6 w-full cursor-pointer appearance-none bg-transparent"
