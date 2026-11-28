@@ -169,7 +169,7 @@ const clientCache = new Map();
 // Grupos em config "server_groups"; estado dos servidores em "server_monitor" (Admin > Servidores).
 // Cada instancia relê no maximo a cada 60 s (2 leituras por minuto, so com clientes usando).
 const FAILOVER_TTL_MS = 60_000;
-let failover = { at: 0, groups: [], map: new Map() };
+let failover = { at: 0, groups: [], map: new Map(), servers: {} };
 let failoverLoading = null;
 
 async function loadFailover(force = false) {
@@ -179,7 +179,7 @@ async function loadFailover(force = false) {
       const db = getStore();
       const [g, m] = await Promise.all([db.config.get("server_groups"), db.config.get("server_monitor")]);
       const groups = cleanGroups(g?.groups || []);
-      failover = { at: Date.now(), groups, map: failoverMap(groups, m?.servers || {}) };
+      failover = { at: Date.now(), groups, map: failoverMap(groups, m?.servers || {}), servers: m?.servers || {} };
     } catch (err) {
       console.warn("[rtec] Servidores irmaos:", err.message);
       failover.at = Date.now();
@@ -1696,7 +1696,7 @@ export function createApp() {
       }
       const next = recordResults(doc, await checkAll(targets), { by });
       await db().config.set("server_monitor", next);
-      failover = { at: Date.now(), groups, map: failoverMap(groups, next.servers) };
+      failover = { at: Date.now(), groups, map: failoverMap(groups, next.servers), servers: next.servers || {} };
       return { doc: next, targets, groups };
     })().finally(() => {
       monitorRun = null;
@@ -2462,6 +2462,38 @@ export function createApp() {
       const { playlists, channels, sources, errors } = await m3uChannels(c, req);
       res.setHeader("Cache-Control", "no-store");
       res.json({ playlists, channels, errors, no_source: sources.length === 0 });
+    }),
+  );
+
+  // Inicio: situacao dos servidores que ESTE cliente usa (so as listas ligadas dele), tirada do monitor do
+  // Admin > Servidores (ja em memoria, relido no maximo a cada 60 s: nao gasta leitura a mais no Firestore).
+  // Nunca manda endereco nem login: so "Servidor 1", "Servidor 2", o estado e desde quando.
+  app.get(
+    "/api/player/servers",
+    requireClient,
+    wrap(async (req, res) => {
+      const mon = failover.servers || {};
+      const seen = new Set();
+      const servers = [];
+      for (const p of enabledSources(req.client)) {
+        const origin = sourceServer(p);
+        if (!origin || seen.has(origin)) continue;
+        seen.add(origin);
+        const own = mon[origin];
+        const to = failover.map.get(origin);
+        // Fora do ar mas com irmao no ar: o cliente esta assistindo pelo irmao, entao mostra o estado dele.
+        const e = to && mon[to] ? mon[to] : own;
+        if (!e?.state) continue;
+        servers.push({
+          state: e.state,
+          since: e.since || e.checked_at || null,
+          checked_at: e.checked_at || null,
+          backup: !!(to && mon[to]),
+        });
+      }
+      const named = servers.map((s, i) => ({ name: servers.length > 1 ? `Servidor ${i + 1}` : "Servidor", ...s }));
+      res.setHeader("Cache-Control", "private, max-age=60");
+      res.json({ servers: named });
     }),
   );
 

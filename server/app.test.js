@@ -1462,6 +1462,18 @@ test("irmaos: servidor fora do ar passa sozinho para o irmao; o video tambem ten
   assert.deepEqual(live.map((x) => x.name), ["ESPN", "Canal +18"], "catalogo vem do irmao");
   assert.ok(plain(live[0].src).startsWith(`${vivo}/`), "video vem do irmao");
   assert.ok(plain(live[0].more[0].src).startsWith(`${morto}/`), "reserva: o mesmo video no outro irmao");
+  // Inicio do cliente: so o servidor dele, sem endereco; fora do ar com irmao no ar aparece "no ar (reserva)".
+  const sv = await call("GET", "/api/player/servers");
+  assert.equal(sv.status, 200);
+  assert.equal(sv.body.servers.length, 1, "so o servidor deste cliente");
+  assert.equal(sv.body.servers[0].name, "Servidor");
+  assert.equal(sv.body.servers[0].state, "online");
+  assert.equal(sv.body.servers[0].backup, true);
+  assert.ok(sv.body.servers[0].since);
+  assert.ok(!JSON.stringify(sv.body).includes("127.0.0.1"), "nao mostra o endereco do servidor");
+  cookie = "";
+  assert.equal((await call("GET", "/api/player/servers")).status, 401);
+  await call("POST", "/api/player/login", { username: "irmao1", password: "i1" });
 
   // Admin desfaz os irmaos: volta ao normal.
   cookie = "";

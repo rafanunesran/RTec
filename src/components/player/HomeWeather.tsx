@@ -1,6 +1,7 @@
 import { useEffect, useState, type ComponentType } from "react";
 import { Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudMoon, CloudRain, CloudSnow, CloudSun, Droplets, MapPin, Moon, Sun } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { api } from "@/lib/api";
 
 /**
  * Faixa do topo do Inicio: relogio, tempo agora e previsao dos proximos dias.
@@ -199,6 +200,102 @@ function useWeather(tv: boolean) {
   return { geo, wx, failed };
 }
 
+/** Servidores que o cliente usa (so os dele), vindos do monitor do Admin > Servidores. Sem endereco: so nome, estado e desde quando. */
+type ServerState = "online" | "slow" | "problem" | "offline" | "unknown";
+type PlayerServer = { name: string; state: ServerState; since: string | null; checked_at: string | null; backup: boolean };
+const SERVERS_EVERY = 5 * 60_000;
+const STALE_MS = 30 * 60_000; // sem teste ha mais de 30 min: nao afirma nada
+
+function useServers() {
+  const [servers, setServers] = useState<PlayerServer[] | null>(null);
+  useEffect(() => {
+    let off = false;
+    const load = async () => {
+      try {
+        const r = await api.get<{ servers: PlayerServer[] }>("/api/player/servers");
+        if (!off) setServers(r.servers || []);
+      } catch {
+        /* sem resposta: so nao mostra */
+      }
+    };
+    void load();
+    const t = setInterval(() => void load(), SERVERS_EVERY);
+    return () => {
+      off = true;
+      clearInterval(t);
+    };
+  }, []);
+  return servers;
+}
+
+const SERVER_LOOK: Record<ServerState | "stale", { label: string; dot: string; text: string; rank: number }> = {
+  online: { label: "No ar", dot: "bg-emerald-500", text: "text-emerald-400", rank: 0 },
+  slow: { label: "Lento", dot: "bg-amber-400", text: "text-amber-400", rank: 2 },
+  problem: { label: "Com problema", dot: "bg-orange-500", text: "text-orange-400", rank: 3 },
+  offline: { label: "Fora do ar", dot: "bg-red-500", text: "text-red-400", rank: 4 },
+  unknown: { label: "Sem informação", dot: "bg-muted-foreground", text: "text-muted-foreground", rank: 1 },
+  stale: { label: "Sem teste recente", dot: "bg-muted-foreground", text: "text-muted-foreground", rank: 1 },
+};
+
+const lookOf = (s: PlayerServer, now: number) =>
+  !s.checked_at || now - Date.parse(s.checked_at) > STALE_MS ? SERVER_LOOK.stale : SERVER_LOOK[s.state] || SERVER_LOOK.unknown;
+
+/** "há 5 min", "há 3 h", "há 2 dias". */
+export function sinceText(iso: string | null, now = Date.now()) {
+  if (!iso) return "";
+  const min = Math.max(0, Math.floor((now - Date.parse(iso)) / 60_000));
+  if (min < 1) return "agora";
+  if (min < 60) return `há ${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 48) return `há ${h} h`;
+  return `há ${Math.floor(h / 24)} dias`;
+}
+
+function serverLine(s: PlayerServer, now: number) {
+  const look = lookOf(s, now);
+  const label = s.backup && look === SERVER_LOOK.online ? "No ar (reserva)" : look.label;
+  const ago = look === SERVER_LOOK.stale ? "" : sinceText(s.since, now);
+  return { look, label, ago };
+}
+
+/** TV e tela grande: bloco com cada servidor do cliente. */
+function ServersBlock({ servers, big, now }: { servers: PlayerServer[]; big: boolean; now: number }) {
+  return (
+    <div className={cn("hidden shrink-0 flex-col justify-center gap-1 lg:flex lg:border-l lg:pl-6", big && "flex border-l pl-8")} aria-label="Situação dos servidores">
+      <div className={cn("font-semibold uppercase tracking-wide text-muted-foreground", big ? "text-xs" : "text-[11px]")}>{servers.length > 1 ? "Servidores" : "Servidor"}</div>
+      {servers.slice(0, 3).map((s) => {
+        const { look, label, ago } = serverLine(s, now);
+        return (
+          <div key={s.name} className={cn("flex min-w-0 items-center gap-2", big ? "text-base" : "text-sm")}>
+            <span className={cn("shrink-0 rounded-full", look.dot, big ? "h-3 w-3" : "h-2.5 w-2.5", look === SERVER_LOOK.online && "shadow-[0_0_8px] shadow-emerald-500/60")} />
+            {servers.length > 1 && <span className="shrink-0 text-muted-foreground">{s.name.replace("Servidor ", "")}</span>}
+            <span className={cn("truncate font-semibold", look.text)}>{label}</span>
+            {ago && <span className="shrink-0 tabular-nums text-muted-foreground">{ago}</span>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** Celular e tablet: uma linha so, com o pior estado entre os servidores do cliente. */
+function ServersLine({ servers, now }: { servers: PlayerServer[]; now: number }) {
+  const worst = [...servers].sort((a, b) => lookOf(b, now).rank - lookOf(a, now).rank)[0];
+  const { look, label, ago } = serverLine(worst, now);
+  const all = servers.length > 1 && servers.every((s) => lookOf(s, now) === look);
+  const who = servers.length > 1 && !all ? `${worst.name}: ` : all ? "Servidores: " : "Servidor: ";
+  return (
+    <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs lg:hidden" aria-label="Situação dos servidores">
+      <span className={cn("h-2 w-2 shrink-0 rounded-full", look.dot)} />
+      <span className="truncate">
+        <span className="text-muted-foreground">{who}</span>
+        <span className={cn("font-semibold", look.text)}>{label}</span>
+        {ago && <span className="tabular-nums text-muted-foreground"> {ago}</span>}
+      </span>
+    </div>
+  );
+}
+
 const WEEKDAY = new Intl.DateTimeFormat("pt-BR", { weekday: "short" });
 const dayName = (iso: string, i: number) => (i === 0 ? "Hoje" : WEEKDAY.format(new Date(`${iso}T12:00:00`)).replace(".", ""));
 const deg = (n: number) => `${Math.round(n)}°`;
@@ -206,12 +303,14 @@ const deg = (n: number) => `${Math.round(n)}°`;
 export default function HomeWeather({ tv }: { tv: boolean }) {
   const now = useNow();
   const { geo, wx, failed } = useWeather(tv);
+  const servers = useServers();
+  // Com o bloco dos servidores, a previsao mostra menos dias para caber tudo na faixa.
+  const next = wx?.days.slice(1, servers?.length ? 4 : 6) ?? [];
   const time = now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
   const date = now.toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" }).replace(/^./, (c) => c.toUpperCase());
   const cur = wx ? describe(wx.code, wx.day) : null;
   const today = wx?.days[0];
-  const next = wx?.days.slice(1, 6) ?? [];
-
+  
   // Celular e tablet: faixa fina (~10% da tela), so relogio e tempo agora. TV e tela grande: ~20%, com a previsao dos proximos dias.
   const big = tv;
   return (
@@ -220,18 +319,19 @@ export default function HomeWeather({ tv }: { tv: boolean }) {
       className={cn(
         "relative flex items-center justify-between gap-3 overflow-hidden rounded-2xl border bg-gradient-to-br from-primary/20 via-card to-card shadow-sm",
         "min-h-[10vh] px-4 py-2 lg:min-h-[20vh] lg:justify-start lg:gap-6 lg:p-5",
-        big && "!h-[20vh] !min-h-0 !justify-start !gap-10 !px-10 !py-4",
+        big && "!h-[20vh] !min-h-0 !justify-start !gap-8 !px-10 !py-4",
       )}
     >
       {/* Relogio */}
       <div className="min-w-0 shrink-0">
         <div className={cn("font-bold leading-none tracking-tight tabular-nums", big ? "text-6xl" : "text-3xl sm:text-4xl lg:text-6xl")}>{time}</div>
         <div className={cn("mt-1 truncate text-muted-foreground", big ? "text-xl" : "text-xs sm:text-sm")}>{date}</div>
+        {!big && !!servers?.length && <ServersLine servers={servers} now={now.getTime()} />}
       </div>
 
       {/* Tempo agora */}
       {cur && wx ? (
-        <div className={cn("flex min-w-0 items-center gap-2 sm:gap-3 lg:border-l lg:pl-6", big && "shrink-0 border-l pl-10")}>
+        <div className={cn("flex min-w-0 items-center gap-2 sm:gap-3 lg:border-l lg:pl-6", big && "shrink-0 border-l pl-8")}>
           <cur.Icon className={cn("shrink-0 text-primary", big ? "h-16 w-16" : "h-9 w-9 sm:h-10 sm:w-10 lg:h-14 lg:w-14")} />
           <div className="min-w-0 text-right lg:text-left">
             <div className="flex items-baseline justify-end gap-2 lg:block">
@@ -273,13 +373,16 @@ export default function HomeWeather({ tv }: { tv: boolean }) {
         </div>
       ) : null}
 
+      {/* Servidores do cliente: no espaco entre o tempo agora e a previsao (TV e tela grande) */}
+      {!!servers?.length && <ServersBlock servers={servers} big={big} now={now.getTime()} />}
+
       {/* Proximos dias: so na TV e em tela grande */}
       {!!next.length && (
-        <ul className={cn("ml-auto hidden gap-2 lg:flex", big && "flex gap-3")}>
+        <ul className={cn("ml-auto hidden min-w-0 gap-2 overflow-hidden lg:flex", big && "flex", big && !servers?.length && "gap-3")}>
           {next.map((d, i) => {
             const { label, Icon } = describe(d.code);
             return (
-              <li key={d.date} title={label} className={cn("flex min-w-[72px] flex-col items-center rounded-xl bg-background/40 px-3 py-2 text-center", big && "min-w-[92px] py-2")}>
+              <li key={d.date} title={label} className={cn("flex min-w-[72px] flex-col items-center rounded-xl bg-background/40 px-3 py-2 text-center", big && (servers?.length ? "min-w-[76px] px-2 py-2" : "min-w-[92px] py-2"))}>
                 <span className={cn("font-semibold capitalize text-muted-foreground", big ? "text-base" : "text-xs")}>{dayName(d.date, i + 1)}</span>
                 <Icon className={cn("my-1 text-primary", big ? "h-7 w-7" : "h-6 w-6")} />
                 <span className={cn("font-semibold tabular-nums", big ? "text-lg" : "text-sm")}>
