@@ -13,7 +13,7 @@ import { airLabel, useSchedule, type ScheduledEpisode } from "@/lib/schedule";
 import { WATCHED_AT, adoptProgress, fraction, getProgress, resumeAt, saveProgress, useProgressVersion } from "@/lib/progress";
 import { applyRelink, relinkM3u, relinkXtream } from "@/lib/relink";
 import { episodeInfo, lastEpisodePerSeries, seriesKeyOf } from "@/lib/titlekey";
-import { listChanged, onRemoteList, startSync } from "@/lib/sync";
+import { listChanged, onRemoteList, onRemoteRec, onSynced, recChanged, startSync } from "@/lib/sync";
 import { refreshChannels } from "@/lib/links";
 import VersionPicker from "@/components/player/VersionPicker";
 import { preferredVersion, saveVersionPref, withSource, withVersion } from "@/lib/versions";
@@ -554,6 +554,21 @@ function Watch({
   // Recomendacoes da primeira pagina de Filmes/Series: popup de generos (abre sozinho na 1a vez) e versao salva.
   const [recSetup, setRecSetup] = useState<RecKind | null>(null);
   const [recTick, setRecTick] = useState(0);
+  // Gostos das recomendacoes ficam na conta: espera a primeira conversa com ela antes de perguntar (no maximo 8 s).
+  const [synced, setSynced] = useState(false); // startSync (logo abaixo) recomeca a conversa ao abrir
+  useEffect(() => {
+    const offSynced = onSynced(() => setSynced(true));
+    const wait = setTimeout(() => setSynced(true), 8000);
+    const offRec = onRemoteRec(() => {
+      setRecTick((t) => t + 1);
+      setRecSetup((k) => (k && loadRecPrefs(k).done ? null : k)); // ja respondido em outro aparelho
+    });
+    return () => {
+      offSynced();
+      offRec();
+      clearTimeout(wait);
+    };
+  }, []);
   const [section, setSection] = useState<Section>("live");
   const [queue, setQueue] = useState<Channel[] | null>(null); // episodios da serie em reproducao (para "proximo")
   const [allQuery, setAllQuery] = useState("");
@@ -1232,10 +1247,10 @@ function Watch({
   const hasKind = (k: RecKind) => (xt ? !!catalog?.sections?.[k]?.length : channels.some((c) => c.kind === k));
   // Primeira vez que o perfil entra em Filmes ou Series: abre a configuracao das recomendacoes.
   useEffect(() => {
-    if (page !== "section" || !recKind || !catalog || (!xt && data === null) || !hasKind(recKind)) return;
+    if (!synced || page !== "section" || !recKind || !catalog || (!xt && data === null) || !hasKind(recKind)) return;
     if (!loadRecPrefs(recKind).done) setRecSetup(recKind);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, recKind, catalog, data]);
+  }, [synced, page, recKind, catalog, data]);
   const recPrefs = useMemo(() => (recKind ? loadRecPrefs(recKind) : null), [recKind, recTick]);
   const loadRecGenres = (k: RecKind) =>
     xt
@@ -1946,12 +1961,14 @@ function Watch({
           loadGenres={() => loadRecGenres(recSetup)}
           onSave={(genres) => {
             saveRecPrefs(recSetup, { genres, done: true });
+            recChanged();
             setRecSetup(null);
             setRecTick((t) => t + 1);
             if (genres.length) toast.success("Recomendações salvas");
           }}
           onSkip={() => {
             saveRecPrefs(recSetup, { ...loadRecPrefs(recSetup), done: true });
+            recChanged();
             setRecSetup(null);
             setRecTick((t) => t + 1);
           }}

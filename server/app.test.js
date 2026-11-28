@@ -1030,7 +1030,7 @@ test("sincronizacao: favoritos, historico e ponto onde parou valem em qualquer a
   assert.equal((await call("GET", "/api/player/sync")).status, 401);
   await call("POST", "/api/player/login", { username: "edu", password: "pw" });
   const empty = (await call("GET", "/api/player/sync")).body;
-  assert.deepEqual(empty, { favorites: [], favorites_t: 0, history: [], history_t: 0, progress: {} });
+  assert.deepEqual(empty, { favorites: [], favorites_t: 0, history: [], history_t: 0, progress: {}, rec: {} });
   const saved = await call("PUT", "/api/player/sync", {
     favorites: [filme, canal, filme, { nope: 1 }],
     history: [canal],
@@ -1056,6 +1056,17 @@ test("sincronizacao: favoritos, historico e ponto onde parou valem em qualquer a
   assert.equal(next.body.progress.m2.p, 60);
   const merged = await call("PUT", "/api/player/sync", { merge: true, favorites: [filme, canal] });
   assert.deepEqual(merged.body.favorites.map((f) => f.id), ["c1", "m1"]);
+
+  // Gostos das recomendacoes: ficam na conta (outro aparelho nao pergunta de novo)
+  const rec = await call("PUT", "/api/player/sync", { rec: { movie: { genres: ["Ação", "Ação", " Drama ", 5], done: true }, live: { genres: ["x"] } } });
+  assert.deepEqual(rec.body.rec, { movie: { genres: ["Ação", "Drama"], done: true } });
+  assert.deepEqual((await call("PUT", "/api/player/sync", { merge: true, rec: { movie: { genres: [], done: true }, series: { genres: [], done: true } } })).body.rec, {
+    movie: { genres: ["Ação", "Drama"], done: true },
+    series: { genres: [], done: true },
+  }, "merge nao troca o que ja esta na conta");
+  cookie = "";
+  await call("POST", "/api/player/login", { username: "edu", password: "pw" });
+  assert.deepEqual((await call("GET", "/api/player/sync")).body.rec.movie.genres, ["Ação", "Drama"]);
 
   // Cliente apagado: some a sincronizacao junto
   cookie = "";

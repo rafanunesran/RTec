@@ -790,6 +790,7 @@ export async function exportClientData(c) {
       favoritos: (s?.favorites || []).map(exportItem),
       historico: (s?.history || []).map(exportItem),
       progresso: s?.progress || {},
+      recomendacoes: Object.fromEntries(Object.entries(s?.rec || {}).map(([k, r]) => [k === "movie" ? "filmes" : "series", r.genres || []])),
       alertas_de_series: Object.entries(a?.series || {}).map(([id, e]) => ({ id, nome: e.name || "", ligado: e.on ?? null })),
     });
   }
@@ -1263,7 +1264,16 @@ async function loadSync(docId) {
     history: doc.history || [],
     history_t: doc.history_t || 0,
     progress: doc.progress || {},
+    rec: doc.rec || {},
   };
+}
+
+// Recomendacoes de Filmes/Series (generos escolhidos no primeiro acesso): por perfil, para nao perguntar de novo em outro aparelho.
+const REC_KINDS = ["movie", "series"];
+function cleanRec(r) {
+  if (!r || typeof r !== "object") return null;
+  const genres = Array.isArray(r.genres) ? [...new Set(r.genres.filter((g) => typeof g === "string" && g.trim()).map((g) => g.trim().slice(0, 60)))].slice(0, 40) : [];
+  return { genres, done: !!r.done };
 }
 
 // Muitas senhas erradas seguidas do mesmo endereco: espera um pouco (dificulta adivinhar senhas).
@@ -2944,6 +2954,15 @@ export function createApp() {
         if (ids.length > MAX_PROGRESS) {
           ids.sort((a, b) => s.progress[a].t - s.progress[b].t);
           for (const old of ids.slice(0, ids.length - MAX_PROGRESS)) delete s.progress[old];
+        }
+      }
+      if (body.rec && typeof body.rec === "object") {
+        for (const kind of REC_KINDS) {
+          const r = cleanRec(body.rec[kind]);
+          // merge (aparelho antigo): o que ja esta na conta vale mais do que o guardado no aparelho.
+          if (!r || (body.merge && s.rec[kind]) || JSON.stringify(s.rec[kind]) === JSON.stringify(r)) continue;
+          s.rec = { ...s.rec, [kind]: r };
+          changed = true;
         }
       }
       if (changed) {

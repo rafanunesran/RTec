@@ -1,11 +1,12 @@
 import { scoped } from "./profiles";
 
 // Recomendacoes de Filmes e Series: generos escolhidos pela pessoa na primeira vez que abre a secao.
-// Guardado no aparelho por perfil; "done" evita perguntar de novo (mesmo se ela pulou).
+// Guardado no aparelho por perfil e sincronizado com a conta (sync.ts); "done" evita perguntar de novo (mesmo se ela pulou).
 
 export type RecKind = "movie" | "series";
 export type RecPrefs = { genres: string[]; done: boolean };
-const KEY = "rtec:rec-prefs";
+export const REC_KEY = "rtec:rec-prefs";
+const KEY = REC_KEY;
 
 function readAll(): Partial<Record<RecKind, RecPrefs>> {
   try {
