@@ -5,9 +5,10 @@ import { cn } from "@/lib/utils";
 /**
  * Miniatura da cena na barra de tempo (filmes e series).
  *
- * Enquanto o usuario escolhe o ponto, um segundo <video> escondido (sem som) abre o mesmo link e pula
- * para o tempo escolhido; cada quadro pronto e copiado para um <canvas> que aparece em cima da barra.
- * Desenhar no canvas funciona mesmo sem CORS (so ler os pixels e que seria bloqueado).
+ * Enquanto o usuario escolhe o ponto, um segundo <video> (sem som, na menor qualidade) abre o mesmo link,
+ * pula para o tempo escolhido e aparece dentro da caixa em cima da barra. Copiar o quadro para um canvas
+ * saia preto em varios aparelhos (Android/TV), entao o canvas so cobre o 1 segundo depois de soltar,
+ * quando o video da miniatura ja foi fechado. Comeca a abrir ja ao tocar na barra (warm).
  *
  * Para nao gastar conexao com o fornecedor (muitos aceitam so 1 por linha):
  * - o video da miniatura so existe enquanto a barra esta sendo mexida e e desligado ANTES do video
@@ -35,7 +36,18 @@ const turnOff = () => {
 
 const failed = new Set<string>(); // links em que a miniatura nao abriu (nesta sessao)
 
-type Session = { src: string; el: HTMLVideoElement; stop: () => void };
+type Session = {
+  src: string;
+  el: HTMLVideoElement;
+  stop: () => void;
+  /** HLS: para de baixar mas deixa o quadro na tela (para o 1 segundo depois de soltar). */
+  quiet?: () => void;
+  /** HLS: comeca a baixar ja no ponto escolhido (nao perde tempo com o inicio do video). */
+  begin?: (t: number) => void;
+};
+export type PreviewControl = { stop: () => void; warm: () => void };
+
+type FrameVideo = HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number };
 
 export default function SeekPreview({
   time,
@@ -53,27 +65,63 @@ export default function SeekPreview({
   label: (t: number) => string;
   tv: boolean;
   /** O player chama antes de pular o video principal: fecha a conexao da miniatura. */
-  stopRef: MutableRefObject<(() => void) | null>;
+  stopRef: MutableRefObject<PreviewControl | null>;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const holderRef = useRef<HTMLDivElement>(null);
+  const liveRef = useRef<HTMLDivElement>(null); // onde fica o video da miniatura
+  const opening = useRef<Promise<Session | null> | null>(null);
   const session = useRef<Session | null>(null);
   const want = useRef<number | null>(null); // tempo que a miniatura deve mostrar
   const seekTimer = useRef<ReturnType<typeof setTimeout>>();
   const [shownAt, setShownAt] = useState<number | null>(null); // tempo exibido (fica 1 s depois de soltar)
-  const [hasFrame, setHasFrame] = useState(false);
+  const [hasFrame, setHasFrame] = useState(false); // canvas tem um quadro (para depois de soltar)
+  const [live, setLive] = useState(false); // video da miniatura mostrando o quadro do ponto escolhido
   const [busy, setBusy] = useState(false);
   const [disabled, setDisabled] = useState(previewOff);
   const hideTimer = useRef<ReturnType<typeof setTimeout>>();
+  const lingering = useRef<Session | null>(null); // HLS parado, so mostrando o ultimo quadro
+  const liveRef2 = useRef(false);
+  liveRef2.current = live;
+  const framed = useRef(false); // canvas recebeu um quadro de verdade
+
+  const drop = () => {
+    lingering.current?.stop();
+    lingering.current = null;
+  };
 
   const stop = () => {
     clearTimeout(seekTimer.current);
     const s = session.current;
     session.current = null;
-    if (s) s.stop();
+    opening.current = null;
+    drop();
+    if (s?.quiet && liveRef2.current) {
+      // HLS: corta a rede ja, mas o proprio video continua mostrando o quadro por 1 segundo.
+      s.quiet();
+      lingering.current = s;
+    } else {
+      if (s) {
+        draw(s.el); // guarda o ultimo quadro para o 1 segundo depois de soltar
+        s.stop();
+      }
+      setLive(false);
+    }
     setBusy(false);
   };
-  stopRef.current = stop;
+  /** Abre o video da miniatura antes de mexer (ao tocar na barra), para o primeiro quadro chegar mais rapido. */
+  const warm = () => {
+    if (disabled || session.current || opening.current) return;
+    opening.current = open().then((s) => {
+      if (opening.current === null) {
+        s?.stop(); // ja soltou
+        return null;
+      }
+      session.current = s;
+      return s;
+    });
+  };
+  stopRef.current = { stop, warm };
 
   /** Copia o quadro atual do video da miniatura para o canvas. */
   const draw = (el: HTMLVideoElement) => {
@@ -83,7 +131,19 @@ export default function SeekPreview({
     const h = Math.round((w * el.videoHeight) / el.videoWidth) || Math.round((w * 9) / 16);
     if (c.height !== h) c.height = h;
     try {
-      c.getContext("2d")?.drawImage(el, 0, 0, w, h);
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(el, 0, 0, w, h);
+      // Quando da para ler (mesmo dominio/CORS), confere se o quadro nao saiu todo preto.
+      try {
+        const px = ctx.getImageData(0, 0, w, h).data;
+        let sum = 0;
+        for (let i = 0; i < px.length; i += 4 * 97) sum += px[i] + px[i + 1] + px[i + 2];
+        if (sum < 30) return;
+      } catch {
+        /* sem CORS: nao da para conferir */
+      }
+      framed.current = true;
       setHasFrame(true);
     } catch {
       /* quadro ainda indisponivel */
@@ -92,9 +152,16 @@ export default function SeekPreview({
 
   const seekPreview = (el: HTMLVideoElement) => {
     const t = want.current;
-    if (t === null || el.readyState < 1) return;
+    if (t === null) return;
+    const s = session.current;
+    if (s?.begin && s.el === el) {
+      s.begin(t);
+      setBusy(true);
+      return;
+    }
+    if (el.readyState < 1) return;
     if (Math.abs(el.currentTime - t) < 0.5 && el.readyState >= 2) {
-      draw(el);
+      setLive(true);
       setBusy(false);
       return;
     }
@@ -109,29 +176,44 @@ export default function SeekPreview({
   /** Abre o video da miniatura com o mesmo link do principal. */
   const open = async (): Promise<Session | null> => {
     const main = video();
-    const holder = holderRef.current;
+    const holder = liveRef.current;
     if (!main || !holder) return null;
     const hls = (main as HlsVideo).hls;
     const src = hls?.url || (main.currentSrc && !main.currentSrc.startsWith("blob:") ? main.currentSrc : "");
     if (!src || failed.has(src)) return null;
     const el = document.createElement("video");
+    if (main.crossOrigin) el.crossOrigin = main.crossOrigin; // mesmo modo do principal (permite conferir o quadro)
     el.muted = true;
     el.playsInline = true;
     el.preload = "auto";
     el.setAttribute("playsinline", "");
     el.setAttribute("aria-hidden", "true");
-    // Precisa estar na tela para alguns navegadores decodificarem o quadro: fica minusculo e transparente.
-    el.style.cssText = "position:absolute;width:2px;height:2px;opacity:0.01;pointer-events:none;left:0;top:0";
+    el.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;background:#000";
     holder.appendChild(el);
 
     let alive = true;
     let destroyHls: (() => void) | null = null;
-    const onSeeked = () => {
+    const ready = () => {
       if (!alive) return;
-      draw(el);
       // Mexeu de novo enquanto carregava: vai para o ponto novo.
-      if (want.current !== null && Math.abs(el.currentTime - want.current) > 1) seekPreview(el);
-      else setBusy(false);
+      if (want.current !== null && Math.abs(el.currentTime - want.current) > 1) {
+        seekPreview(el);
+        return;
+      }
+      setLive(true);
+      setBusy(false);
+    };
+    // So mostra quando o quadro foi mesmo desenhado (evita a caixa preta enquanto decodifica).
+    const onSeeked = () => {
+      const fv = el as FrameVideo;
+      if (fv.requestVideoFrameCallback) {
+        let done = false;
+        fv.requestVideoFrameCallback(() => {
+          done = true;
+          ready();
+        });
+        setTimeout(() => !done && ready(), 400); // alguns navegadores nao avisam quadro de video parado
+      } else ready();
     };
     const onMeta = () => alive && seekPreview(el);
     const onErr = () => {
@@ -181,11 +263,27 @@ export default function SeekPreview({
         backBufferLength: 0,
         startFragPrefetch: false,
       });
-      p.on(Hls.Events.MANIFEST_PARSED, () => alive && p.startLoad(want.current ?? 0));
+      let parsed = false;
+      const begin = (t: number) => {
+        if (!alive || !parsed || !s.begin) return;
+        s.begin = undefined; // a partir daqui os pulos sao pelo currentTime
+        p.startLoad(t);
+        el.currentTime = t;
+      };
+      s.begin = begin;
+      p.on(Hls.Events.MANIFEST_PARSED, () => {
+        parsed = true;
+        if (want.current !== null) begin(want.current);
+      });
       p.on(Hls.Events.ERROR, (_e, d) => d.fatal && onErr());
       p.loadSource(src);
       p.attachMedia(el);
       destroyHls = () => p.destroy();
+      s.quiet = () => {
+        alive = false;
+        main.removeEventListener("error", onMainError);
+        p.stopLoad();
+      };
     } else {
       el.src = src;
     }
@@ -198,13 +296,25 @@ export default function SeekPreview({
       // Soltou: fecha a conexao ja e deixa o ultimo quadro 1 segundo.
       stop();
       clearTimeout(hideTimer.current);
+      if (!liveRef2.current && !framed.current) {
+        // O quadro nao chegou a tempo: some ja em vez de deixar uma caixa preta.
+        setShownAt(null);
+        return;
+      }
       hideTimer.current = setTimeout(() => {
+        drop();
+        setLive(false);
         setShownAt(null);
         setHasFrame(false);
+        framed.current = false;
       }, 1000);
       return;
     }
     clearTimeout(hideTimer.current);
+    if (lingering.current) {
+      drop();
+      setLive(false);
+    }
     setShownAt(time);
     want.current = time;
     if (disabled) return;
@@ -215,20 +325,16 @@ export default function SeekPreview({
         if (want.current === null) return;
         if (!session.current) {
           setBusy(true);
-          const s = await open();
-          if (want.current === null) {
-            s?.stop();
+          if (!opening.current) warm();
+          const s = await opening.current;
+          if (want.current === null || !s) {
+            if (!s) setBusy(false);
             return;
           }
-          if (!s) {
-            setBusy(false);
-            return;
-          }
-          session.current = s;
         }
-        seekPreview(session.current.el);
+        if (session.current) seekPreview(session.current.el);
       },
-      tv ? 250 : 120,
+      tv ? 150 : 120,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [time, disabled]);
@@ -238,6 +344,7 @@ export default function SeekPreview({
     () => () => {
       clearTimeout(hideTimer.current);
       stop();
+      drop();
       stopRef.current = null;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -261,14 +368,16 @@ export default function SeekPreview({
         }}
       >
         <div className="relative w-full" style={{ aspectRatio: "16 / 9" }}>
+          {/* Quadro guardado: aparece depois de soltar (video da miniatura ja fechado). */}
           <canvas
             ref={canvasRef}
             width={tv ? 320 : 240}
             height={tv ? 180 : 135}
             data-testid="seek-preview"
-            className={cn("absolute inset-0 h-full w-full object-contain transition-opacity", hasFrame ? (busy ? "opacity-60" : "opacity-100") : "opacity-0")}
+            className={cn("absolute inset-0 h-full w-full object-contain", !live && hasFrame ? "opacity-100" : "opacity-0")}
           />
-          {!hasFrame && !disabled && busy && (
+          <div ref={liveRef} className={cn("absolute inset-0", live ? "opacity-100" : "opacity-0")} />
+          {!disabled && busy && (
             <div className="absolute inset-0 flex items-center justify-center">
               <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/30 border-t-white" />
             </div>

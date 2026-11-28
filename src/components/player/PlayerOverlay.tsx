@@ -32,7 +32,7 @@ import { boostSaved, saveBoost } from "@/lib/boost";
 import { restorePortrait } from "@/lib/orientation";
 import { setSystemBars } from "@/lib/systembars";
 import { tvNavigationOn, tvScreenOn } from "@/lib/tvnav";
-import SeekPreview from "@/components/player/SeekPreview";
+import SeekPreview, { type PreviewControl } from "@/components/player/SeekPreview";
 
 const fsElement = () =>
   document.fullscreenElement ?? (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement ?? null;
@@ -144,7 +144,7 @@ export default function PlayerOverlay({
   const switchAt = useRef<{ id: string; at: number } | null>(null); // trocou de versao: segue do mesmo ponto
   const seekRef = useRef<HTMLInputElement>(null);
   const dragging = useRef(false); // dedo/mouse segurando o ponto da barra de tempo
-  const previewStop = useRef<(() => void) | null>(null); // fecha a miniatura antes de pular o video
+  const previewStop = useRef<PreviewControl | null>(null); // fecha a miniatura antes de pular o video
 
   const say = (msg: string) => {
     setNotice(msg);
@@ -196,7 +196,7 @@ export default function PlayerOverlay({
     setScrub(t);
     clearTimeout(scrubTimer.current);
     scrubTimer.current = setTimeout(() => {
-      previewStop.current?.();
+      previewStop.current?.stop();
       seekTo(t);
       setScrub(null);
     }, wait);
@@ -507,7 +507,9 @@ export default function PlayerOverlay({
       e.preventDefault();
       const step = e.repeat ? Math.max(30, Math.round(st.dur / 100)) : 10;
       const base = scrub ?? video()?.currentTime ?? 0;
-      scrubTo(Math.max(0, Math.min(st.dur - 1, base + (right ? step : -step))), 600);
+      previewStop.current?.warm(); // ja abre a miniatura enquanto o usuario anda pela barra
+      // Espera um pouco mais que antes para a miniatura da cena aparecer antes do pulo.
+      scrubTo(Math.max(0, Math.min(st.dur - 1, base + (right ? step : -step))), 1200);
       return;
     }
     if (tvNavigationOn()) {
@@ -741,15 +743,20 @@ export default function PlayerOverlay({
                   value={Math.min(pos, st.dur || 1)}
                   disabled={!canSeek}
                   // Arrastando com o dedo/mouse: so pula ao soltar (a miniatura mostra a cena enquanto isso).
-                  onPointerDown={() => (dragging.current = true)}
+                  onPointerDown={() => {
+                    dragging.current = true;
+                    previewStop.current?.warm(); // ja comeca a abrir a miniatura
+                  }}
                   onChange={(e) => scrubTo(Number(e.target.value), dragging.current ? 5000 : 300)}
                   onPointerUp={() => {
                     dragging.current = false;
                     if (scrub !== null) scrubTo(scrub, 0);
+                    else previewStop.current?.stop(); // so tocou, sem mexer
                   }}
                   onPointerCancel={() => {
                     dragging.current = false;
                     if (scrub !== null) scrubTo(scrub, 0);
+                    else previewStop.current?.stop();
                   }}
                   aria-label="Barra de tempo"
                   aria-valuetext={`${clock(pos)} de ${clock(st.dur)}`}
