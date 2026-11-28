@@ -34,7 +34,8 @@ const turnOff = () => {
   }
 };
 
-const failed = new Set<string>(); // links em que a miniatura nao abriu (nesta sessao)
+const failed = new Map<string, string>(); // links em que a miniatura nao abriu (nesta sessao) e o motivo
+const REFUSED = "O servidor não liberou a prévia";
 
 type Session = {
   src: string;
@@ -79,6 +80,11 @@ export default function SeekPreview({
   const [live, setLive] = useState(false); // video da miniatura mostrando o quadro do ponto escolhido
   const [busy, setBusy] = useState(false);
   const [disabled, setDisabled] = useState(previewOff);
+  const [problem, setProblem] = useState<string | null>(null); // por que a cena nao aparece
+  const [slow, setSlow] = useState(false); // carregando ha mais de 3 s
+  const slowTimer = useRef<ReturnType<typeof setTimeout>>();
+  const problemRef = useRef<string | null>(null);
+  problemRef.current = problem;
   const hideTimer = useRef<ReturnType<typeof setTimeout>>();
   const lingering = useRef<Session | null>(null); // HLS parado, so mostrando o ultimo quadro
   const liveRef2 = useRef(false);
@@ -180,7 +186,14 @@ export default function SeekPreview({
     if (!main || !holder) return null;
     const hls = (main as HlsVideo).hls;
     const src = hls?.url || (main.currentSrc && !main.currentSrc.startsWith("blob:") ? main.currentSrc : "");
-    if (!src || failed.has(src)) return null;
+    if (!src) {
+      setProblem("Prévia indisponível neste vídeo");
+      return null;
+    }
+    if (failed.has(src)) {
+      setProblem(failed.get(src)!);
+      return null;
+    }
     const el = document.createElement("video");
     if (main.crossOrigin) el.crossOrigin = main.crossOrigin; // mesmo modo do principal (permite conferir o quadro)
     el.muted = true;
@@ -200,6 +213,11 @@ export default function SeekPreview({
         seekPreview(el);
         return;
       }
+      if (!el.videoWidth) {
+        // Carregou mas nao veio imagem: o aparelho nao decodifica um 2o video ao mesmo tempo.
+        fail("Este aparelho não mostra a prévia");
+        return;
+      }
       setLive(true);
       setBusy(false);
     };
@@ -216,10 +234,15 @@ export default function SeekPreview({
       } else ready();
     };
     const onMeta = () => alive && seekPreview(el);
-    const onErr = () => {
+    const fail = (why: string) => {
       if (!alive) return;
-      failed.add(src);
+      failed.set(src, why);
+      setProblem(why);
       stop();
+    };
+    const onErr = () => {
+      const code = el.error?.code; // 3/4 = formato que o aparelho nao abre
+      fail(code === 3 || code === 4 ? "Este aparelho não mostra a prévia" : REFUSED);
     };
     // Video principal quebrou com a miniatura aberta: o fornecedor provavelmente so aceita 1 conexao.
     const onMainError = () => {
@@ -275,7 +298,7 @@ export default function SeekPreview({
         parsed = true;
         if (want.current !== null) begin(want.current);
       });
-      p.on(Hls.Events.ERROR, (_e, d) => d.fatal && onErr());
+      p.on(Hls.Events.ERROR, (_e, d) => d.fatal && fail(d.type === Hls.ErrorTypes.MEDIA_ERROR ? "Este aparelho não mostra a prévia" : REFUSED));
       p.loadSource(src);
       p.attachMedia(el);
       destroyHls = () => p.destroy();
@@ -296,7 +319,7 @@ export default function SeekPreview({
       // Soltou: fecha a conexao ja e deixa o ultimo quadro 1 segundo.
       stop();
       clearTimeout(hideTimer.current);
-      if (!liveRef2.current && !framed.current) {
+      if (!liveRef2.current && !framed.current && !problemRef.current && !disabled) {
         // O quadro nao chegou a tempo: some ja em vez de deixar uma caixa preta.
         setShownAt(null);
         return;
@@ -306,6 +329,7 @@ export default function SeekPreview({
         setLive(false);
         setShownAt(null);
         setHasFrame(false);
+        setProblem(null);
         framed.current = false;
       }, 1000);
       return;
@@ -351,9 +375,17 @@ export default function SeekPreview({
     [],
   );
 
+  useEffect(() => {
+    clearTimeout(slowTimer.current);
+    setSlow(false);
+    if (busy) slowTimer.current = setTimeout(() => setSlow(true), 3000);
+    return () => clearTimeout(slowTimer.current);
+  }, [busy]);
+
+  const why = disabled ? "Prévia desligada neste aparelho" : problem;
   const at = shownAt;
   const pct = at !== null && dur > 0 ? Math.max(0, Math.min(100, (at / dur) * 100)) : 0;
-  const width = tv ? 320 : 176;
+  const width = why ? (tv ? 300 : 200) : tv ? 320 : 176;
   return (
     <div ref={holderRef} className="pointer-events-none absolute inset-x-0 bottom-full" aria-hidden="true">
       <div
@@ -367,7 +399,14 @@ export default function SeekPreview({
           left: `clamp(0px, calc(${pct}% - ${width / 2}px), calc(100% - ${width}px))`,
         }}
       >
-        <div className="relative w-full" style={{ aspectRatio: "16 / 9" }}>
+        {why ? (
+          // Sem imagem: so o tempo e o motivo (nada de caixa preta).
+          <div className={cn("px-3 py-1.5 text-center", tv ? "text-base" : "text-xs")}>
+            <div className={cn("font-semibold tabular-nums", tv ? "text-lg" : "text-sm")}>{at !== null ? label(at) : ""}</div>
+            <div className="text-white/70">{why}</div>
+          </div>
+        ) : null}
+        <div className={cn("relative w-full", why && "hidden")} style={{ aspectRatio: "16 / 9" }}>
           {/* Quadro guardado: aparece depois de soltar (video da miniatura ja fechado). */}
           <canvas
             ref={canvasRef}
@@ -377,9 +416,10 @@ export default function SeekPreview({
             className={cn("absolute inset-0 h-full w-full object-contain", !live && hasFrame ? "opacity-100" : "opacity-0")}
           />
           <div ref={liveRef} className={cn("absolute inset-0", live ? "opacity-100" : "opacity-0")} />
-          {!disabled && busy && (
-            <div className="absolute inset-0 flex items-center justify-center">
+          {busy && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-1">
               <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+              {slow && !live && <span className={cn("text-white/70", tv ? "text-sm" : "text-[11px]")}>Carregando a cena…</span>}
             </div>
           )}
           <span
