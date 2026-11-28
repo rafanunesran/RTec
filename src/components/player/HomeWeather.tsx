@@ -233,12 +233,12 @@ const SERVER_LOOK: Record<ServerState | "stale", { label: string; dot: string; t
   slow: { label: "Lento", dot: "bg-amber-400", text: "text-amber-400", rank: 2 },
   problem: { label: "Com problema", dot: "bg-orange-500", text: "text-orange-400", rank: 3 },
   offline: { label: "Fora do ar", dot: "bg-red-500", text: "text-red-400", rank: 4 },
-  unknown: { label: "Sem informação", dot: "bg-muted-foreground", text: "text-muted-foreground", rank: 1 },
+  unknown: { label: "Aguardando teste", dot: "bg-muted-foreground", text: "text-muted-foreground", rank: 1 },
   stale: { label: "Sem teste recente", dot: "bg-muted-foreground", text: "text-muted-foreground", rank: 1 },
 };
 
 const lookOf = (s: PlayerServer, now: number) =>
-  !s.checked_at || now - Date.parse(s.checked_at) > STALE_MS ? SERVER_LOOK.stale : SERVER_LOOK[s.state] || SERVER_LOOK.unknown;
+  s.state === "unknown" ? SERVER_LOOK.unknown : !s.checked_at || now - Date.parse(s.checked_at) > STALE_MS ? SERVER_LOOK.stale : SERVER_LOOK[s.state] || SERVER_LOOK.unknown;
 
 /** "há 5 min", "há 3 h", "há 2 dias". */
 export function sinceText(iso: string | null, now = Date.now()) {
@@ -263,7 +263,7 @@ function ServersBlock({ servers, big, now }: { servers: PlayerServer[]; big: boo
   return (
     <div className={cn("hidden shrink-0 flex-col justify-center gap-1 lg:flex lg:border-l lg:pl-6", big && "flex border-l pl-8")} aria-label="Situação dos servidores">
       <div className={cn("font-semibold uppercase tracking-wide text-muted-foreground", big ? "text-xs" : "text-[11px]")}>{servers.length > 1 ? "Servidores" : "Servidor"}</div>
-      {servers.slice(0, 3).map((s) => {
+      {servers.slice(0, 5).map((s) => {
         const { look, label, ago } = serverLine(s, now);
         return (
           <div key={s.name} className={cn("flex min-w-0 items-center gap-2", big ? "text-base" : "text-sm")}>
@@ -286,7 +286,11 @@ function ServersLine({ servers, now }: { servers: PlayerServer[]; now: number })
   const who = servers.length > 1 && !all ? `${worst.name}: ` : all ? "Servidores: " : "Servidor: ";
   return (
     <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs lg:hidden" aria-label="Situação dos servidores">
-      <span className={cn("h-2 w-2 shrink-0 rounded-full", look.dot)} />
+      <span className="flex shrink-0 items-center gap-0.5">
+        {servers.map((s) => (
+          <span key={s.name} className={cn("h-2 w-2 rounded-full", lookOf(s, now).dot)} />
+        ))}
+      </span>
       <span className="truncate">
         <span className="text-muted-foreground">{who}</span>
         <span className={cn("font-semibold", look.text)}>{label}</span>

@@ -1549,6 +1549,32 @@ test("servidor repetido: mesmo nome com outro endereco pede confirmacao; mover c
   for (const c of (await call("GET", "/api/clients")).body.filter((c) => c.username.startsWith("dup"))) await call("DELETE", `/api/clients/${c.id}`);
 });
 
+test("inicio: uma linha por lista ligada do cliente, mesmo no mesmo servidor ou sem teste ainda", async () => {
+  cookie = "";
+  await call("POST", "/api/auth/login", { username: "admin", password: "secret123" });
+  const port = source.address().port;
+  const vivo = `http://127.0.0.1:${port}`;
+  const r = await call("POST", "/api/clients", {
+    username: "tres1",
+    password: "t1",
+    source: { kind: "xtream", xtream_server: vivo, xtream_username: "TiaX", xtream_password: "Sen@1" },
+    extra_sources: [
+      { kind: "xtream", xtream_server: vivo, xtream_username: "Outro", xtream_password: "o" },
+      { kind: "xtream", xtream_server: "http://127.0.0.6:1", xtream_username: "Novo", xtream_password: "n" },
+    ],
+    allow_new_server: true,
+  });
+  assert.equal(r.status, 201);
+  cookie = "";
+  await call("POST", "/api/player/login", { username: "tres1", password: "t1" });
+  const sv = (await call("GET", "/api/player/servers")).body.servers;
+  assert.deepEqual(sv.map((x) => x.name), ["Servidor 1", "Servidor 2", "Servidor 3"]);
+  assert.ok(!JSON.stringify(sv).includes("127.0.0"), "sem endereco");
+  cookie = "";
+  await call("POST", "/api/auth/login", { username: "admin", password: "secret123" });
+  await call("DELETE", `/api/clients/${r.body.id}`);
+});
+
 test("sessoes: cookie do cliente nao abre o painel; trocar a senha do admin derruba as outras sessoes", async () => {
   cookie = "";
   await call("POST", "/api/auth/login", { username: "admin", password: "secret123" });

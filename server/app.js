@@ -2483,21 +2483,21 @@ export function createApp() {
     requireClient,
     wrap(async (req, res) => {
       const mon = failover.servers || {};
-      const seen = new Set();
+      // Uma linha por lista ligada do cliente (principal, extras e listas compartilhadas com ele), mesmo que
+      // duas listas estejam no mesmo servidor ou que o monitor ainda nao tenha testado o servidor.
+      const shared = (await Promise.all((req.client.playlist_ids || []).map((id) => getStore().playlists.get(id).catch(() => null)))).filter((p) => p?.active);
       const servers = [];
-      for (const p of enabledSources(req.client)) {
+      for (const p of [...enabledSources(req.client), ...shared]) {
         const origin = sourceServer(p);
-        if (!origin || seen.has(origin)) continue;
-        seen.add(origin);
+        if (!origin) continue;
         const own = mon[origin];
         const to = failover.map.get(origin);
         // Fora do ar mas com irmao no ar: o cliente esta assistindo pelo irmao, entao mostra o estado dele.
-        const e = to && mon[to] ? mon[to] : own;
-        if (!e?.state) continue;
+        const e = (to && mon[to]) || own || null;
         servers.push({
-          state: e.state,
-          since: e.since || e.checked_at || null,
-          checked_at: e.checked_at || null,
+          state: e?.state || "unknown",
+          since: e?.since || e?.checked_at || null,
+          checked_at: e?.checked_at || null,
           backup: !!(to && mon[to]),
         });
       }
