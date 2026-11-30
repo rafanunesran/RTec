@@ -192,7 +192,14 @@ export function QrApprovePage() {
   };
 
   // Navegador do Android (camera abriu o QR aqui): o app RTec instalado e logado so precisa confirmar.
-  const noApp = new URLSearchParams(location.search).has("semapp");
+  const [appFailed, setAppFailed] = useState(false);
+  const noApp = appFailed || new URLSearchParams(location.search).has("semapp");
+  // Se a pagina continua na tela depois de tocar, o app nao abriu (app antigo, sem o link do QR).
+  const tryApp = () => {
+    setTimeout(() => {
+      if (document.visibilityState === "visible") setAppFailed(true);
+    }, 2500);
+  };
   const openInApp =
     code && !isNativeApp() && /Android/i.test(navigator.userAgent)
       ? `intent://q/${code}#Intent;scheme=rtec;package=app.rtec.tv;S.browser_fallback_url=${encodeURIComponent(`${location.origin}/q/${code}?semapp=1`)};end`
@@ -283,12 +290,12 @@ export function QrApprovePage() {
             {openInApp && (
               <div className="space-y-2 rounded-2xl border border-primary/40 bg-primary/10 p-4">
                 <p className="text-sm">Já está logado no app RTec? Abra por ele e só confirme.</p>
-                <a href={openInApp} className="block">
+                <a href={openInApp} className="block" onClick={tryApp}>
                   <Button variant="gradient" className="w-full" type="button">
                     <ExternalLink /> Abrir no app RTec
                   </Button>
                 </a>
-                {noApp && <p className="text-xs text-muted-foreground">O app não abriu? Atualize o app RTec ou entre com usuário e senha abaixo.</p>}
+                {noApp && <p className="text-sm font-medium text-warning">O app não abriu. Baixe a versão nova do app RTec ou entre com usuário e senha abaixo.</p>}
               </div>
             )}
             <p className="text-sm">{openInApp ? "Ou entre" : "Entre"} com o usuário e a senha que você recebeu. Este celular não fica logado.</p>
