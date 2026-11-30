@@ -7,10 +7,12 @@ import "./index.css";
 import { registerServiceWorker } from "./lib/pwa";
 import { setupTvNavigation } from "./lib/tvnav";
 import { releaseTvOrientation } from "./lib/orientation";
+import { setupAppLinks } from "./lib/applinks";
 
 registerServiceWorker();
 setupTvNavigation();
 releaseTvOrientation();
+setupAppLinks();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

@@ -27,6 +27,22 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
 
+            <!-- QR code de login lido pela camera: abre no app (ja logado) para so confirmar a TV.
+                 https: App Link verificado pelo /.well-known/assetlinks.json (gerado no build do APK). -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="${appHost}" android:pathPrefix="/q/" />
+            </intent-filter>
+            <!-- rtec://q/CODIGO: botao "Abrir no app" da pagina /q no navegador. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="rtec" android:host="q" />
+            </intent-filter>
+
         </activity>
 
         <!-- Resultado da atualizacao automatica (AppUpdatePlugin) -->

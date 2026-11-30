@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { CheckCircle2, Loader2, QrCode, RotateCw, Smartphone, Tv, X } from "lucide-react";
+import { CheckCircle2, ExternalLink, Loader2, QrCode, RotateCw, Smartphone, Tv, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, isListExpired, type ClientProfile } from "@/lib/api";
 import { Button, Field, Input } from "@/components/ui";
 import Logo from "@/components/Logo";
+import { isNativeApp } from "@/lib/pwa";
 
 type QrStart = { code: string; token: string; url: string; expires_at: string; svg: string };
 type PollResult = { state: "waiting" } | { state: "ok"; profile: ClientProfile };
@@ -190,6 +191,13 @@ export function QrApprovePage() {
     setCode(c);
   };
 
+  // Navegador do Android (camera abriu o QR aqui): o app RTec instalado e logado so precisa confirmar.
+  const noApp = new URLSearchParams(location.search).has("semapp");
+  const openInApp =
+    code && !isNativeApp() && /Android/i.test(navigator.userAgent)
+      ? `intent://q/${code}#Intent;scheme=rtec;package=app.rtec.tv;S.browser_fallback_url=${encodeURIComponent(`${location.origin}/q/${code}?semapp=1`)};end`
+      : "";
+
   let body;
   if (done === "approved")
     body = (
@@ -272,7 +280,18 @@ export function QrApprovePage() {
           </div>
         ) : (
           <form onSubmit={submitLogin} className="mt-5 space-y-4">
-            <p className="text-sm">Entre com o usuário e a senha que você recebeu. Este celular não fica logado.</p>
+            {openInApp && (
+              <div className="space-y-2 rounded-2xl border border-primary/40 bg-primary/10 p-4">
+                <p className="text-sm">Já está logado no app RTec? Abra por ele e só confirme.</p>
+                <a href={openInApp} className="block">
+                  <Button variant="gradient" className="w-full" type="button">
+                    <ExternalLink /> Abrir no app RTec
+                  </Button>
+                </a>
+                {noApp && <p className="text-xs text-muted-foreground">O app não abriu? Atualize o app RTec ou entre com usuário e senha abaixo.</p>}
+              </div>
+            )}
+            <p className="text-sm">{openInApp ? "Ou entre" : "Entre"} com o usuário e a senha que você recebeu. Este celular não fica logado.</p>
             <Field label="Usuário">
               <Input className="h-11" value={username} onChange={(e) => setUsername(e.target.value)} autoCapitalize="none" autoComplete="username" required />
             </Field>

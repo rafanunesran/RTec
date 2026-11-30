@@ -28,6 +28,13 @@ APP_URL="$APP_URL" npx cap sync android
 
 mkdir -p public/download
 cp android/app/build/outputs/apk/release/app-release.apk public/download/rtec-tv.apk
+# App Link do QR code de login: o Android so abre https://SITE/q/... direto no app se o site publicar a digital da assinatura.
+sha=$(keytool -list -v -keystore "$RTEC_KEYSTORE" -storepass "$RTEC_KEYSTORE_PASSWORD" -alias "${RTEC_KEY_ALIAS:-rtec}" | sed -n 's/^.*SHA256: *\([0-9A-F:]*\).*$/\1/p' | head -1 || true)
+if [ -n "$sha" ]; then
+  mkdir -p public/.well-known
+  printf '[{"relation":["delegate_permission/common.handle_all_urls"],"target":{"namespace":"android_app","package_name":"app.rtec.tv","sha256_cert_fingerprints":["%s"]}}]\n' "$sha" > public/.well-known/assetlinks.json
+  echo "assetlinks.json gerado (QR code abre no app)."
+fi
 printf '{"versionCode":%s,"versionName":"1.%s","apk":"/download/rtec-tv.apk"}\n' "$code" "$code" > public/download/rtec-tv.json
 echo "APK gerado: public/download/rtec-tv.apk  (app abre $APP_URL), versao $code"
-echo "Publique: git add android/app/build.gradle public/download && git commit -m 'App Android versao $code' && git push origin main"
+echo "Publique: git add android/app/build.gradle public/download public/.well-known && git commit -m 'App Android versao $code' && git push origin main"
