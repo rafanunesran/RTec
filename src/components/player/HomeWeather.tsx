@@ -202,7 +202,7 @@ function useWeather(tv: boolean) {
 
 /** Servidores que o cliente usa (so os dele), vindos do monitor do Admin > Servidores. Sem endereco: so nome, estado e desde quando. */
 type ServerState = "online" | "slow" | "problem" | "offline" | "unknown";
-type PlayerServer = { name: string; state: ServerState; since: string | null; checked_at: string | null; backup: boolean };
+type PlayerServer = { name: string; state: ServerState; since: string | null; checked_at: string | null; backup: boolean; off?: boolean };
 const SERVERS_EVERY = 5 * 60_000;
 const STALE_MS = 30 * 60_000; // sem teste ha mais de 30 min: nao afirma nada
 
@@ -271,6 +271,7 @@ function ServersBlock({ servers, big, now }: { servers: PlayerServer[]; big: boo
             {servers.length > 1 && <span className="shrink-0 text-muted-foreground">{s.name.replace("Servidor ", "")}</span>}
             <span className={cn("truncate font-semibold", look.text)}>{label}</span>
             {ago && <span className="shrink-0 tabular-nums text-muted-foreground">{ago}</span>}
+            {s.off && <span className="shrink-0 text-muted-foreground">· desligada</span>}
           </div>
         );
       })}

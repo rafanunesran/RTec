@@ -1561,6 +1561,7 @@ test("inicio: uma linha por lista ligada do cliente, mesmo no mesmo servidor ou 
     extra_sources: [
       { kind: "xtream", xtream_server: vivo, xtream_username: "Outro", xtream_password: "o" },
       { kind: "xtream", xtream_server: "http://127.0.0.6:1", xtream_username: "Novo", xtream_password: "n" },
+      { kind: "xtream", xtream_server: "http://127.0.0.8:1", xtream_username: "Parada", xtream_password: "p", disabled: true },
     ],
     allow_new_server: true,
   });
@@ -1568,7 +1569,8 @@ test("inicio: uma linha por lista ligada do cliente, mesmo no mesmo servidor ou 
   cookie = "";
   await call("POST", "/api/player/login", { username: "tres1", password: "t1" });
   const sv = (await call("GET", "/api/player/servers")).body.servers;
-  assert.deepEqual(sv.map((x) => x.name), ["Servidor 1", "Servidor 2", "Servidor 3"]);
+  assert.deepEqual(sv.map((x) => x.name), ["Servidor 1", "Servidor 2", "Servidor 3", "Servidor 4"], "todas as listas cadastradas");
+  assert.deepEqual(sv.map((x) => x.off), [false, false, false, true], "lista desligada aparece marcada");
   assert.ok(!JSON.stringify(sv).includes("127.0.0"), "sem endereco");
   cookie = "";
   await call("POST", "/api/auth/login", { username: "admin", password: "secret123" });

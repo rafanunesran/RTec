@@ -2483,11 +2483,11 @@ export function createApp() {
     requireClient,
     wrap(async (req, res) => {
       const mon = failover.servers || {};
-      // Uma linha por lista ligada do cliente (principal, extras e listas compartilhadas com ele), mesmo que
+      // Uma linha por lista cadastrada no cliente (principal, extras, inclusive desligadas, e listas compartilhadas), mesmo que
       // duas listas estejam no mesmo servidor ou que o monitor ainda nao tenha testado o servidor.
       const shared = (await Promise.all((req.client.playlist_ids || []).map((id) => getStore().playlists.get(id).catch(() => null)))).filter((p) => p?.active);
       const servers = [];
-      for (const p of [...enabledSources(req.client), ...shared]) {
+      for (const p of [...allSources(req.client), ...shared]) {
         const origin = sourceServer(p);
         if (!origin) continue;
         const own = mon[origin];
@@ -2499,6 +2499,7 @@ export function createApp() {
           since: e?.since || e?.checked_at || null,
           checked_at: e?.checked_at || null,
           backup: !!(to && mon[to]),
+          off: !!p.disabled,
         });
       }
       const named = servers.map((s, i) => ({ name: servers.length > 1 ? `Servidor ${i + 1}` : "Servidor", ...s }));
