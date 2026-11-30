@@ -187,6 +187,9 @@ function focusEl(el: HTMLElement, scope: HTMLElement) {
   const opts: ScrollIntoViewOptions = { block: tvScreen ? "center" : "nearest", inline: "nearest" };
   if ("scrollBehavior" in document.documentElement.style) el.scrollIntoView(opts);
   else (el as HTMLElement & { scrollIntoViewIfNeeded?: (center?: boolean) => void }).scrollIntoViewIfNeeded?.(false);
+  // Item que cabe na primeira tela (ex: fileira "Continuar assistindo" do Inicio): mostra a pagina desde o topo,
+  // sem cortar o relogio/cabecalho por cima dele.
+  if (tvScreen && scope === document.body && scrollY > 0 && el.getBoundingClientRect().bottom + scrollY <= innerHeight * 0.9) scrollTo({ top: 0 });
 }
 
 /** Primeiro item da tela: o mais acima e a esquerda. */
@@ -372,7 +375,10 @@ function onKey(e: KeyboardEvent) {
   // mesmo que o catalogo atras esteja mais perto na tela; no fim do menu, o foco fica parado.
   const group = k === "up" || k === "down" ? focused.closest<HTMLElement>("[data-tv-group]") : null;
   const inGroup = group ? nearest(focused.getBoundingClientRect(), list.filter((el) => group.contains(el)), k, focused) : null;
-  const next = group ? inGroup : nearest(focused.getBoundingClientRect(), list, k, focused);
+  // Fora do menu, para cima/baixo fica no conteudo (o menu lateral se abre pela esquerda): na primeira fileira,
+  // apertar para cima nao pula para o menu, so rola a tela ate o topo.
+  const content = k === "up" || k === "down" ? list.filter((el) => !el.closest("[data-tv-group]")) : list;
+  const next = group ? inGroup : nearest(focused.getBoundingClientRect(), content, k, focused);
   if (next) focusEl(next, scope);
   else if (video) focused.blur(); // sai dos botoes e volta a controlar o video
   else if (k === "up") scrollTo({ top: 0 });
