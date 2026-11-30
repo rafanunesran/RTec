@@ -87,7 +87,7 @@ const result = (state, ms, extra = {}) => ({ state: state === "online" && ms > S
 
 /** Um teste: devolve { state, ms, http, reason }. */
 export async function probeOnce(source, { timeoutMs = TIMEOUT_MS, fetchFn = fetch } = {}) {
-  const creds = xtreamCredentials(source);
+  const creds = source?.m3u_only ? null : xtreamCredentials(source);
   const url = creds
     ? `${creds.server}/player_api.php?${new URLSearchParams({ username: creds.username, password: creds.password })}`
     : source?.url;
@@ -110,16 +110,24 @@ export async function probeOnce(source, { timeoutMs = TIMEOUT_MS, fetchFn = fetc
   if (http === 429) return result("problem", ms, { http, reason: "Servidor limitando os acessos (HTTP 429)" });
   if (creds) {
     if (http === 401 || http === 403) return result("online", ms, { http, reason: "Respondeu, mas recusou o login usado no teste" });
-    if (!res.ok) return result("problem", ms, { http, reason: `Respondeu com erro HTTP ${http}` });
     let data = null;
     try {
-      data = JSON.parse(text);
+      data = res.ok ? JSON.parse(text) : null;
     } catch {
       // nao e JSON
     }
-    if (!data || typeof data !== "object") return result("problem", ms, { http, reason: "Respondeu, mas não como servidor Xtream" });
-    if (!data.user_info || Number(data.user_info.auth) === 0) return result("online", ms, { http, reason: "Respondeu, mas recusou o login usado no teste" });
-    return result("online", ms, { http });
+    if (data && typeof data === "object") {
+      if (!data.user_info || Number(data.user_info.auth) === 0) return result("online", ms, { http, reason: "Respondeu, mas recusou o login usado no teste" });
+      return result("online", ms, { http });
+    }
+    // Lista M3U (link get.php): o servidor pode nao ter a API Xtream. Testa o proprio link da lista.
+    if (source?.kind === "m3u_url" && source.url) {
+      const m3u = await probeOnce({ kind: "m3u_url", url: source.url, m3u_only: true }, { timeoutMs, fetchFn });
+      if (m3u.state !== "problem") return m3u;
+    }
+    // Respondeu (o servidor esta no ar), so nao no formato Xtream: conta como no ar, com o aviso.
+    if (!res.ok) return result("problem", ms, { http, reason: `Respondeu com erro HTTP ${http}` });
+    return result("online", ms, { http, reason: "No ar, mas não respondeu como servidor Xtream" });
   }
   if (!res.ok) return result("problem", ms, { http, reason: `Respondeu com erro HTTP ${http}` });
   if (/#EXTM3U|#EXTINF/i.test(text)) return result("online", ms, { http });

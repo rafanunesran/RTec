@@ -44,7 +44,9 @@ test("servidores: no ar, lento, login recusado, erro 5xx e fora do ar", async ()
     assert.equal(r.state, "online", "servidor respondeu: esta no ar, mesmo recusando o login");
     assert.match(r.reason, /recusou o login/);
     mode = "html";
-    assert.equal((await probeServer(xt(base))).state, "problem");
+    r = await probeServer(xt(base));
+    assert.equal(r.state, "online", "respondeu, mesmo sem ser Xtream: esta no ar");
+    assert.match(r.reason, /não respondeu como servidor Xtream/);
     mode = "500";
     r = await probeServer(xt(base), { retryDelayMs: 1 });
     assert.equal(r.state, "offline");
@@ -60,6 +62,24 @@ test("servidores: no ar, lento, login recusado, erro 5xx e fora do ar", async ()
   const r = await probeServer(xt("http://127.0.0.1:1"), { retryDelayMs: 1 });
   assert.equal(r.state, "offline");
   assert.match(r.reason, /conectar/);
+});
+
+test("servidores: lista M3U get.php em servidor sem API Xtream fica no ar pelo proprio link", async () => {
+  const { srv, base } = await fakeServer((req, res) => {
+    const path = new URL(req.url, base).pathname;
+    if (path === "/player_api.php") return res.writeHead(404, { "Content-Type": "text/html" }).end("<html>not found</html>");
+    if (path === "/get.php") return res.writeHead(200).end("#EXTM3U\n#EXTINF:-1,Canal\nhttp://x");
+    res.writeHead(404).end();
+  });
+  try {
+    const r = await probeServer({ kind: "m3u_url", url: `${base}/get.php?username=u&password=p&type=m3u_plus` });
+    assert.equal(r.state, "online");
+    assert.equal(r.reason, "");
+    const html = await probeServer({ kind: "m3u_url", url: `${base}/get.php?username=u&password=p`.replace("get.php", "player_api.php") });
+    assert.equal(html.state, "problem", "erro 404 e sem lista: continua com problema");
+  } finally {
+    srv.close();
+  }
 });
 
 test("servidores: M3U comum precisa trazer canais", async () => {
