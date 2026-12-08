@@ -1064,6 +1064,12 @@ test("sincronizacao: favoritos, historico e ponto onde parou valem em qualquer a
     movie: { genres: ["Ação", "Drama"], done: true },
     series: { genres: [], done: true },
   }, "merge nao troca o que ja esta na conta");
+
+  // Titulos escondidos da protecao de tela: ficam na conta junto com os gostos
+  const saver = await call("PUT", "/api/player/sync", { rec: { saver: [{ k: "movie:duna", name: "Duna", kind: "movie", image: "javascript:x" }, { k: "movie:duna" }, { name: "sem chave" }, "x"] } });
+  assert.deepEqual(saver.body.rec.saver, [{ k: "movie:duna", name: "Duna", kind: "movie" }]);
+  assert.deepEqual(saver.body.rec.movie.genres, ["Ação", "Drama"], "esconder nao mexe nos gostos");
+  assert.deepEqual((await call("PUT", "/api/player/sync", { rec: { saver: [] } })).body.rec.saver, []);
   cookie = "";
   await call("POST", "/api/player/login", { username: "edu", password: "pw" });
   assert.deepEqual((await call("GET", "/api/player/sync")).body.rec.movie.genres, ["Ação", "Drama"]);

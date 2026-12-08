@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   CalendarClock,
+  Clapperboard,
   Download,
   FileText,
   Link2,
@@ -18,6 +19,7 @@ import { api, type ClientProfile, type PlayerSettings } from "@/lib/api";
 import { formatDate } from "@/lib/utils";
 import { Button, Dialog, Field, Input } from "@/components/ui";
 import { ConnectionsDialog, DevicesDialog } from "@/components/player/Devices";
+import SaverTitlesDialog from "@/components/player/SaverTitles";
 
 export default function SettingsDialog({
   open,
@@ -28,6 +30,7 @@ export default function SettingsDialog({
   onSettings,
   onLogout,
   onManageProfiles,
+  viewerName,
 }: {
   open: boolean;
   onClose: () => void;
@@ -37,12 +40,13 @@ export default function SettingsDialog({
   onSettings: (s: PlayerSettings) => void;
   onLogout: () => void;
   onManageProfiles: () => void;
+  viewerName?: string;
 }) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [lockPin, setLockPin] = useState("");
   const [locked, setLocked] = useState<string[]>(settings.locked_groups);
-  const [sub, setSub] = useState<"" | "devices" | "links">("");
+  const [sub, setSub] = useState<"" | "devices" | "links" | "saver">("");
   const guest = !!profile.device?.guest;
 
   useEffect(() => {
@@ -68,7 +72,7 @@ export default function SettingsDialog({
     try {
       const res = await api.post<{ devices: number }>("/api/player/privacy/erase");
       for (const k of Object.keys(localStorage)) {
-        if (/^rtec:(history|favs|progress|sync|ep-alerts|seasons|rec-prefs|channel|back-home|games-store)/.test(k)) localStorage.removeItem(k);
+        if (/^rtec:(history|favs|progress|sync|ep-alerts|seasons|rec-prefs|saver-seen|channel|back-home|games-store)/.test(k)) localStorage.removeItem(k);
       }
       toast.success(res.devices ? `Dados de uso apagados e ${res.devices} aparelho(s) desconectado(s)` : "Dados de uso apagados");
       setTimeout(() => window.location.reload(), 1200);
@@ -158,6 +162,20 @@ export default function SettingsDialog({
               </Button>
             </section>
           )}
+
+          <section className="rounded-xl border p-4">
+            <h3 className="mb-1 flex items-center gap-2 text-sm font-semibold">
+              <Clapperboard className="h-4 w-4 text-primary" /> Proteção de tela
+            </h3>
+            <p className="mb-3 text-sm text-muted-foreground">
+              Veja os títulos que apareceram na proteção de tela
+              {viewerName ? ` do perfil ${viewerName}` : ""} e marque os que
+              não devem aparecer mais.
+            </p>
+            <Button variant="outline" className="w-full" onClick={() => setSub("saver")}>
+              <Clapperboard /> Títulos da proteção de tela
+            </Button>
+          </section>
 
           <section className="rounded-xl border p-4">
             <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
@@ -288,6 +306,11 @@ export default function SettingsDialog({
       <ConnectionsDialog
         open={open && sub === "links"}
         onClose={() => setSub("")}
+      />
+      <SaverTitlesDialog
+        open={open && sub === "saver"}
+        onClose={() => setSub("")}
+        viewerName={viewerName}
       />
     </>
   );

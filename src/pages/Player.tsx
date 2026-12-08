@@ -2057,6 +2057,7 @@ function Watch({
         onSettings={setSettings}
         onLogout={logout}
         onManageProfiles={() => onSwitchProfile(true)}
+        viewerName={viewer.name}
       />
       {/* Alertas dos Jogos do dia: avisa quando o jogo comeca, mesmo fora da aba (e por cima do video). */}
       <GameAlerts onPlay={(c, list) => play(c, list)} isLocked={isLocked} />

@@ -790,7 +790,8 @@ export async function exportClientData(c) {
       favoritos: (s?.favorites || []).map(exportItem),
       historico: (s?.history || []).map(exportItem),
       progresso: s?.progress || {},
-      recomendacoes: Object.fromEntries(Object.entries(s?.rec || {}).map(([k, r]) => [k === "movie" ? "filmes" : "series", r.genres || []])),
+      recomendacoes: Object.fromEntries(REC_KINDS.filter((k) => s?.rec?.[k]).map((k) => [k === "movie" ? "filmes" : "series", s.rec[k].genres || []])),
+      protecao_de_tela_escondidos: (s?.rec?.saver || []).map((it) => it.name),
       alertas_de_series: Object.entries(a?.series || {}).map(([id, e]) => ({ id, nome: e.name || "", ligado: e.on ?? null })),
     });
   }
@@ -1274,6 +1275,26 @@ function cleanRec(r) {
   if (!r || typeof r !== "object") return null;
   const genres = Array.isArray(r.genres) ? [...new Set(r.genres.filter((g) => typeof g === "string" && g.trim()).map((g) => g.trim().slice(0, 60)))].slice(0, 40) : [];
   return { genres, done: !!r.done };
+}
+
+// Titulos que a pessoa escondeu da protecao de tela (Configuracoes > Protecao de tela), por perfil.
+const MAX_SAVER_HIDDEN = 300;
+function cleanSaverHidden(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  const seen = new Set();
+  for (const it of list) {
+    if (!it || typeof it !== "object" || typeof it.k !== "string" || !it.k.trim() || seen.has(it.k)) continue;
+    seen.add(it.k);
+    out.push({
+      k: it.k.slice(0, 160),
+      name: String(it.name || "").slice(0, 120),
+      kind: it.kind === "movie" ? "movie" : "series",
+      ...(typeof it.image === "string" && /^https?:\/\//.test(it.image) ? { image: it.image.slice(0, 400) } : {}),
+    });
+    if (out.length >= MAX_SAVER_HIDDEN) break;
+  }
+  return out;
 }
 
 // Muitas senhas erradas seguidas do mesmo endereco: espera um pouco (dificulta adivinhar senhas).
@@ -2963,6 +2984,11 @@ export function createApp() {
           // merge (aparelho antigo): o que ja esta na conta vale mais do que o guardado no aparelho.
           if (!r || (body.merge && s.rec[kind]) || JSON.stringify(s.rec[kind]) === JSON.stringify(r)) continue;
           s.rec = { ...s.rec, [kind]: r };
+          changed = true;
+        }
+        const hidden = cleanSaverHidden(body.rec.saver);
+        if (hidden && !(body.merge && s.rec.saver) && JSON.stringify(s.rec.saver || []) !== JSON.stringify(hidden)) {
+          s.rec = { ...s.rec, saver: hidden };
           changed = true;
         }
       }

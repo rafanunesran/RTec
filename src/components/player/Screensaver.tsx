@@ -2,6 +2,7 @@ import { SaverWeather } from "@/components/player/HomeWeather";
 import { useEffect, useRef, useState } from "react";
 import { api, type Channel, type TitleInfo } from "@/lib/api";
 import { episodeInfo } from "@/lib/titlekey";
+import { loadHidden, markSeen, saverKey } from "@/lib/saverprefs";
 
 const IDLE_MS = 5 * 60 * 1000;
 const SLIDE_MS = 12000;
@@ -9,7 +10,7 @@ const SLIDE_MS = 12000;
 /** Item da protecao de tela: de onde veio ("continuar" ou "indicacao") e como buscar a ficha. */
 export type SaverItem = { from: "resume" | "rec"; kind: "movie" | "series"; id?: string; name: string; year?: number; logo: string };
 
-type Slide = { key: number; item: SaverItem; image: string; blur: boolean; year: number; rating: number; age: string; name: string };
+type Slide = { key: number; item: SaverItem; image: string; poster: string; blur: boolean; year: number; rating: number; age: string; name: string };
 
 /** Canal/filme/episodio do catalogo -> titulo para a protecao de tela (episodio vira a serie dele). */
 export function saverItem(c: Channel, from: SaverItem["from"]): SaverItem {
@@ -156,8 +157,12 @@ function Saver({ resume, loadRecs, onExit }: { resume: SaverItem[]; loadRecs: ()
       const { resume, loadRecs } = src.current;
       const recs = await loadRecs().catch(() => [] as SaverItem[]);
       if (!alive) return;
-      const seq = order(resume, recs);
-      const total = resume.length + recs.length;
+      // Titulos que a pessoa escondeu em Configuracoes > Protecao de tela nao aparecem.
+      const hidden = new Set(loadHidden().map((h) => h.k));
+      const shown = (it: SaverItem) => !hidden.has(saverKey(it.kind, it.name));
+      const [res, rec] = [resume.filter(shown), recs.filter(shown)];
+      const seq = order(res, rec);
+      const total = res.length + rec.length;
       let misses = 0;
       const nextSlide = async (): Promise<Slide | null> => {
         while (alive && misses < Math.max(total, 1) * 2) {
@@ -167,7 +172,7 @@ function Saver({ resume, loadRecs, onExit }: { resume: SaverItem[]; loadRecs: ()
           const image = info?.backdrop || info?.poster || item.logo;
           if (image && (await preload(image))) {
             misses = 0;
-            return { key: ++key, item, image, blur: !info?.backdrop, name: info?.name || item.name, year: info?.year || item.year || 0, rating: info?.rating || 0, age: ageLabel(info?.age) };
+            return { key: ++key, item, image, poster: info?.poster || item.logo || "", blur: !info?.backdrop, name: info?.name || item.name, year: info?.year || item.year || 0, rating: info?.rating || 0, age: ageLabel(info?.age) };
           }
           misses++;
         }
@@ -183,6 +188,7 @@ function Saver({ resume, loadRecs, onExit }: { resume: SaverItem[]; loadRecs: ()
           return;
         }
         setSlides((cur) => [...cur.slice(-1), s]);
+        markSeen({ k: saverKey(s.item.kind, s.item.name), name: s.name, kind: s.item.kind, ...(s.poster ? { image: s.poster } : {}) });
         upcoming = nextSlide();
         timer = window.setTimeout(show, SLIDE_MS);
       };
