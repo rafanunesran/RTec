@@ -133,7 +133,7 @@ export default function PlayerOverlay({
   const noticeTimer = useRef<ReturnType<typeof setTimeout>>();
   const [panel, setPanel] = useState<"list" | "tracks" | null>(null);
   const [st, setSt] = useState({ paused: false, pos: 0, dur: 0, muted: false, volume: 1 });
-  const [tracks, setTracks] = useState<{ audio: Track[]; text: Track[] }>({ audio: [], text: [] });
+  const [tracks, setTracks] = useState<{ audio: Track[]; text: Track[]; subs?: string }>({ audio: [], text: [] });
   const [fs, setFs] = useState(false);
   const [scrub, setScrub] = useState<number | null>(null); // posicao sendo escolhida na barra de tempo
   const [fill, setFill] = useState(fillSaved); // preencher a tela (sem faixas pretas)
@@ -304,7 +304,7 @@ export default function PlayerOverlay({
         return s.paused === next.paused && Math.abs(s.pos - next.pos) < 0.2 && s.dur === next.dur && s.muted === next.muted && s.volume === next.volume ? s : next;
       });
       if (n++ % 4 === 0) {
-        const t = readTracks(v);
+        const t = { ...readTracks(v), subs: v.dataset.subs || "" };
         setTracks((old) => (JSON.stringify(old) === JSON.stringify(t) ? old : t));
       }
     };
@@ -1102,7 +1102,8 @@ export function TracksPanel({
   onText,
   onClose,
 }: {
-  tracks: { audio: Track[]; text: Track[] };
+  /** subs: legendas de dentro do arquivo (lib/subs.ts): "loading", "none", "image" ou "error". */
+  tracks: { audio: Track[]; text: Track[]; subs?: string };
   /** Versoes do titulo (dublado, legendado, 4K...), quando tem mais de uma. */
   versions?: Version[] | null;
   current?: string;
@@ -1152,8 +1153,17 @@ export function TracksPanel({
           <div className="px-1 text-xs font-semibold uppercase tracking-wider text-white/50">Legendas</div>
           {row({ id: -1, label: "Desligadas", active: !tracks.text.some((t) => t.active) }, () => onText(-1))}
           {tracks.text.map((t) => row(t, () => onText(t.id)))}
+          {!tracks.text.length && tracks.subs && SUBS_NOTE[tracks.subs] && <p className="px-3 py-1 text-xs leading-relaxed text-white/55">{SUBS_NOTE[tracks.subs]}</p>}
         </div>
       </div>
     </SidePanel>
   );
 }
+
+/** Situacao das legendas de dentro do arquivo, quando nenhuma aparece na lista. */
+const SUBS_NOTE: Record<string, string> = {
+  loading: "Procurando legendas dentro do arquivo...",
+  none: "O arquivo deste vídeo não traz legenda. Se ele diz legendado, a legenda não veio do fornecedor.",
+  image: "O arquivo traz legenda só em imagem (formato de DVD/Blu-ray), que o navegador não mostra.",
+  error: "Não foi possível ler as legendas do arquivo agora.",
+};

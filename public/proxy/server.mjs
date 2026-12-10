@@ -130,6 +130,89 @@ function aac(u, req, res) {
   res.on("close", stop);
 }
 
+// ---------- Legendas de dentro do arquivo (MKV/MP4) ----------
+// O navegador nao mostra a legenda que vem dentro do arquivo do filme/episodio (faixa embutida no MKV/MP4).
+// /api/player/subs?list=1 diz quais legendas de texto o arquivo tem (ffprobe le so o cabecalho) e
+// /api/player/subs?i=N&t=S tira a legenda N em WebVTT a partir do segundo S, aos poucos, com o ffmpeg (copia
+// so o texto; o video nao e convertido). Usa a mesma assinatura do link do proxy.
+const MAX_SUBS = Number(process.env.MAX_SUBS || 6);
+let subsRunning = 0;
+const TEXT_SUBS = /^(subrip|srt|ass|ssa|mov_text|webvtt|text|microdvd|subviewer1?|sami|realtext|jacosub|mpl2|pjs|vplayer|stl)$/;
+const subsCache = new Map(); // link -> { at, data }
+
+async function subsList(u, res) {
+  const hit = subsCache.get(u);
+  if (hit && Date.now() - hit.at < 6 * 3600_000) return json(res, 200, hit.data);
+  let out;
+  try {
+    out = await run("ffprobe", ["-v", "error", ...netArgs, "-rw_timeout", "15000000", "-show_entries", "stream=codec_type,codec_name:stream_tags=language,title", "-of", "json", u], { timeoutMs: 25_000 });
+  } catch (err) {
+    return json(res, 502, { error: String(err.message || err).slice(0, 200) });
+  }
+  let streams = [];
+  try {
+    streams = JSON.parse(out).streams || [];
+  } catch {
+    /* resposta vazia */
+  }
+  const subs = [];
+  let n = 0; // posicao entre as legendas (0:s:N), contando tambem as de imagem
+  for (const st of streams) {
+    if (st.codec_type !== "subtitle") continue;
+    if (TEXT_SUBS.test(st.codec_name || "")) subs.push({ i: n, lang: st.tags?.language || "", title: st.tags?.title || "", codec: st.codec_name });
+    n++;
+  }
+  const audio = streams.filter((st) => st.codec_type === "audio").map((st) => st.tags?.language || "");
+  const data = { subs, image_subs: n - subs.length, audio };
+  subsCache.set(u, { at: Date.now(), data });
+  if (subsCache.size > 500) subsCache.delete(subsCache.keys().next().value);
+  json(res, 200, data);
+}
+
+function subsTrack(u, i, t, req, res) {
+  if (subsRunning >= MAX_SUBS) return send(res, 503, "Muitas legendas sendo lidas ao mesmo tempo");
+  const ff = spawn(
+    "ffmpeg",
+    [
+      "-loglevel", "error", "-nostdin",
+      ...netArgs,
+      "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+      ...(t > 1 ? ["-ss", String(t)] : []),
+      "-i", u,
+      "-copyts", // mantem o tempo do filme (comecando no meio, a legenda continua no ponto certo)
+      "-map", `0:s:${i}`,
+      "-c:s", "webvtt", "-f", "webvtt", "-flush_packets", "1", "pipe:1",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  subsRunning++;
+  let done = false;
+  const timer = setTimeout(() => stop(), 4 * 3600_000);
+  const stop = () => {
+    if (done) return;
+    done = true;
+    subsRunning--;
+    clearTimeout(timer);
+    ff.kill("SIGKILL");
+  };
+  let err = "";
+  ff.on("error", () => {
+    stop();
+    if (!res.headersSent) send(res, 500, "ffmpeg nao instalado");
+    else res.end();
+  });
+  ff.stderr.on("data", (d) => (err = (err + d).slice(-300)));
+  res.writeHead(200, { "Content-Type": "text/vtt; charset=utf-8", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" });
+  ff.stdout.pipe(res);
+  ff.on("close", (code) => {
+    if (code && err) console.warn(`[subs] ${new URL(u).host}: ${err.trim().slice(0, 200)}`);
+    stop();
+    res.end();
+  });
+  req.on("close", stop);
+  res.on("close", stop);
+}
+
 // ---------- Pular intro / Proximo EP: abertura e creditos achados pelo audio ----------
 // A abertura (e a musica dos creditos) se repete em todos os episodios de uma temporada. O ffmpeg tira a
 // "impressao digital" do audio (chromaprint) do comeco e do fim de dois episodios e aqui se procura o trecho
@@ -226,12 +309,12 @@ export function findCredits(a, b) {
   return ma && mb ? [ma, mb] : null;
 }
 
-function run(cmd, args, { binary = false } = {}) {
+function run(cmd, args, { binary = false, timeoutMs = MARKS_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
     const out = [];
     let err = "";
-    const timer = setTimeout(() => p.kill("SIGKILL"), MARKS_TIMEOUT_MS);
+    const timer = setTimeout(() => p.kill("SIGKILL"), timeoutMs);
     p.stdout.on("data", (d) => out.push(d));
     p.stderr.on("data", (d) => (err = (err + d).slice(-400)));
     p.on("error", (e) => {
@@ -489,11 +572,17 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/api/player/status") return statusRoute(url, res);
   if (url.pathname === "/api/player/ping") return pingRoute(url, res);
   if (url.pathname === "/api/player/online") return onlineRoute(url, res);
-  if (url.pathname !== "/api/player/proxy" && url.pathname !== "/api/player/aac") return send(res, 404, "not found");
+  if (!["/api/player/proxy", "/api/player/aac", "/api/player/subs"].includes(url.pathname)) return send(res, 404, "not found");
   const { c, e, s } = Object.fromEntries(url.searchParams);
   const token = url.searchParams.get("u") || "";
   const u = valid(c, e, token, s) ? open(token) : "";
   if (!/^https?:\/\//i.test(u)) return send(res, 403, "Link invalido ou expirado");
+  if (url.pathname === "/api/player/subs") {
+    if (url.searchParams.get("list")) return subsList(u, res);
+    const i = Number(url.searchParams.get("i"));
+    if (!Number.isInteger(i) || i < 0 || i > 99) return send(res, 400, "Legenda invalida");
+    return subsTrack(u, i, Math.max(0, Number(url.searchParams.get("t")) || 0), req, res);
+  }
   streaming++;
   res.once("close", () => streaming--);
   if (url.pathname === "/api/player/aac") return aac(u, req, res);

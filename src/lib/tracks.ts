@@ -47,7 +47,8 @@ export function readTracks(v: HTMLVideoElement): { audio: Track[]; text: Track[]
   const text: Track[] = [];
   for (let i = 0; i < v.textTracks.length; i++) {
     const t = v.textTracks[i];
-    if (t.kind === "subtitles" || t.kind === "captions") text.push({ id: i, label: trackName(t.label, t.language, i), active: t.mode === "showing" });
+    // Faixa de legenda do arquivo de um video anterior (lib/subs.ts) fica no <video> desligada: nao lista.
+    if ((t.kind === "subtitles" || t.kind === "captions") && !(t as TextTrack & { rtecDead?: boolean }).rtecDead) text.push({ id: i, label: trackName(t.label, t.language, i), active: t.mode === "showing" });
   }
   return { audio, text };
 }

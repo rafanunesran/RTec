@@ -5,6 +5,7 @@ import type { Channel } from "@/lib/api";
 import { watchFullscreenOrientation } from "@/lib/orientation";
 import { setWatching } from "@/lib/presence";
 import { tvScreenOn } from "@/lib/tvnav";
+import { embeddedSubs } from "@/lib/subs";
 import { boostable, boostAttached, dropBoost, setBoost, setNativeBoost } from "@/lib/boost";
 
 type Stop = () => void;
@@ -565,6 +566,23 @@ export default function VideoPlayer({ channel, boost = false, onBoost, startAt =
       stop?.();
     };
   }, [channel, attempt, el.n]);
+
+  // Filme/episodio em arquivo (MKV/MP4): legendas de dentro do arquivo, que o navegador nao mostra sozinho.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !channel || (channel.kind !== "movie" && channel.kind !== "series")) return;
+    let off: (() => void) | undefined;
+    const onMeta = () => {
+      // hls.js e mpegts.js tocam por MediaSource (link blob:): ali as legendas vem pelo proprio motor.
+      if (off || (video as HlsVideo).hls || video.currentSrc.startsWith("blob:")) return;
+      off = embeddedSubs(video, channel);
+    };
+    video.addEventListener("loadedmetadata", onMeta);
+    return () => {
+      video.removeEventListener("loadedmetadata", onMeta);
+      off?.();
+    };
+  }, [channel, el.n]);
 
   return (
     <div className={className ?? "relative aspect-video w-full overflow-hidden bg-black lg:rounded-2xl lg:ring-1 lg:ring-border"}>

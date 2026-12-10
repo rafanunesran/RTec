@@ -68,6 +68,11 @@ sudo apt-get install -y ffmpeg && sudo curl -fsSL https://raw.githubusercontent.
 Com o ffmpeg, canais que chegam mudos no navegador (audio Dolby AC-3) tocam com o audio convertido para AAC.
 Limite de conversoes ao mesmo tempo: `MAX_AAC` em `/etc/rtec-proxy.env` (padrao 8).
 
+Tambem com o ffmpeg: **legendas de dentro do arquivo** (MKV/MP4 legendado). O navegador nao mostra essas
+legendas; o reprodutor pede ao servidor (`/api/player/subs`) a lista de legendas de texto do arquivo e, ao ligar
+uma, o ffmpeg tira so o texto em WebVTT a partir do ponto atual (uma conexao a mais no fornecedor enquanto le).
+Titulo legendado liga sozinho a legenda em portugues. Limite de leituras ao mesmo tempo: `MAX_SUBS` (padrao 6).
+
 O mesmo comando liga o **Pular intro** e o **Proximo EP nos creditos**: na primeira vez que alguem assiste um
 episodio, o servidor compara o audio do comeco e do fim com o episodio vizinho (um de cada vez, com o ffmpeg) e
 acha a abertura e os creditos. O resultado fica guardado no banco e vale para todos os clientes. Se depois dos
