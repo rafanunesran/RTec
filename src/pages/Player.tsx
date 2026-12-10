@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { AlertTriangle, ArrowLeft, Bell, BellRing, CalendarClock, ArrowUpDown, SlidersHorizontal, Check, CheckCircle2, ChevronDown, ChevronRight, Clapperboard, Download, Film, Heart, History, Home, KeyRound, LayoutGrid, Loader2, Lock, Play, QrCode, Radio, RotateCw, Search, Settings, Share, SquarePlus, Trash2, Trophy, Tv, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, ChevronsUp, ListChecks, ListPlus, ListVideo, Bell, BellRing, CalendarClock, ArrowUpDown, SlidersHorizontal, Check, CheckCircle2, ChevronDown, ChevronRight, Clapperboard, Download, Film, Heart, History, Home, KeyRound, LayoutGrid, Loader2, Lock, Play, QrCode, Radio, RotateCw, Search, Settings, Share, SquarePlus, Trash2, Trophy, Tv, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, isListExpired, type Catalog, type Channel, type ChannelsResponse, type ClientProfile, type PlayerSettings, type Programme } from "@/lib/api";
 import { APK_URL, useApkAvailable, useInstall } from "@/lib/pwa";
@@ -12,8 +12,8 @@ import { seasonsOf, useSeasonsVersion } from "@/lib/seasons";
 import { airLabel, useSchedule, type ScheduledEpisode } from "@/lib/schedule";
 import { WATCHED_AT, adoptProgress, fraction, getProgress, resumeAt, saveProgress, useProgressVersion } from "@/lib/progress";
 import { applyRelink, relinkM3u, relinkXtream } from "@/lib/relink";
-import { episodeInfo, lastEpisodePerSeries, seriesKeyOf } from "@/lib/titlekey";
-import { listChanged, onRemoteList, onRemoteRec, onSynced, recChanged, startSync } from "@/lib/sync";
+import { episodeInfo, lastEpisodePerSeries, seriesKeyOf, titleKey } from "@/lib/titlekey";
+import { LIST_KEYS, listChanged, onRemoteList, type ListKey, onRemoteRec, onSynced, recChanged, startSync } from "@/lib/sync";
 import { refreshChannels } from "@/lib/links";
 import VersionPicker from "@/components/player/VersionPicker";
 import { preferredVersion, saveVersionPref, withSource, withVersion } from "@/lib/versions";
@@ -24,6 +24,7 @@ import AppUpdatePrompt from "@/components/player/AppUpdatePrompt";
 import NotificationsPage, { CountBadge, useNotificationCount } from "@/components/player/Notifications";
 import { Avatar, ProfilePicker } from "@/components/player/Profiles";
 import ListExpired from "@/components/player/ListExpired";
+import QueuePage from "@/components/player/QueuePage";
 import { QrLoginPanel } from "@/components/player/QrLogin";
 import GamesPage, { GameAlerts } from "@/components/player/Games";
 import { alertOn, epLabel, favoriteAdded, favoriteRemoved, loadEpAlerts, markSeen, markShown, resetEpAlerts, setEpAlert, shouldShow, useEpAlerts, type EpAlert } from "@/lib/epalerts";
@@ -48,7 +49,7 @@ const ADULT = /(adult|xxx|\+18|18\+|adulto|er[oó]tic|hot\b|sexy|porn)/i;
 type Section = Channel["kind"];
 /** TV ao vivo e radios: lista de canais (sem ponto onde parou, sem filtros de filme). */
 const liveLike = (k: string) => k === "live" || k === "radio";
-type Page = "home" | "all" | "section" | "games" | "alerts";
+type Page = "home" | "all" | "section" | "games" | "alerts" | "queue";
 
 /** Minusculas e sem acentos (busca). */
 const fold = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -145,8 +146,8 @@ function load<T>(key: string, fallback: T): T {
 }
 
 /** Salva favoritos/historico no aparelho e agenda o envio para a conta (outros aparelhos). */
-function saveList(key: "favorites" | "history", items: Channel[]) {
-  save(scoped(key === "favorites" ? "rtec:favs" : "rtec:history"), items);
+function saveList(key: ListKey, items: Channel[]) {
+  save(scoped(LIST_KEYS[key]), items);
   listChanged(key);
 }
 
@@ -587,6 +588,8 @@ function Watch({
   const [movie, setMovie] = useState<Channel | null>(null); // tela de detalhes do filme
   const [favorites, setFavorites] = useState<Channel[]>(() => load(scoped("rtec:favs"), []));
   const [history, setHistory] = useState<Channel[]>(() => load(scoped("rtec:history"), []));
+  // "Minha fila": filmes e series que a pessoa quer assistir, na ordem de prioridade dela.
+  const [watchList, setWatchList] = useState<Channel[]>(() => load(scoped("rtec:queue"), []));
   // Historico guardado antes desta regra pode ter varios EPs da mesma serie: mostra so o mais recente.
   const shownHistory = useMemo(() => lastEpisodePerSeries(history), [history]);
   // Primeiro play mais rapido: motores de video e conexao com os servidores ja prontos.
@@ -594,7 +597,7 @@ function Watch({
   // Favoritos, historico e progresso acompanham o perfil na conta: o que fizer aqui aparece nos outros aparelhos.
   useEffect(() => {
     const off = onRemoteList((key, items) => {
-      const set = key === "favorites" ? setFavorites : setHistory;
+      const set = key === "favorites" ? setFavorites : key === "queue" ? setWatchList : setHistory;
       set(items);
       // Vindo de outro aparelho pode trazer links do servidor de video ja vencidos: renova.
       refreshChannels(items)
@@ -660,7 +663,7 @@ function Watch({
   // so os itens que ainda estao iguais aos de antes ganham o link novo.
   useEffect(() => {
     let alive = true;
-    for (const [key, set] of [["rtec:history", setHistory], ["rtec:favs", setFavorites]] as const) {
+    for (const [key, set] of [["rtec:history", setHistory], ["rtec:favs", setFavorites], ["rtec:queue", setWatchList]] as const) {
       const before = load<Channel[]>(scoped(key), []);
       refreshChannels(before)
         .then((fresh) => {
@@ -685,7 +688,7 @@ function Watch({
   const relinkSaved = useCallback((map: Map<string, Channel>) => {
     adoptProgress([...load<Channel[]>(scoped("rtec:history"), []), ...load<Channel[]>(scoped("rtec:favs"), [])]);
     if (!map.size) return;
-    for (const [key, set] of [["history", setHistory], ["favorites", setFavorites]] as const) {
+    for (const [key, set] of [["history", setHistory], ["favorites", setFavorites], ["queue", setWatchList]] as const) {
       set((old) => {
         const next = applyRelink(old, map);
         if (next !== old) saveList(key, next);
@@ -696,13 +699,13 @@ function Watch({
   useEffect(() => {
     if (!data?.channels.length || catalog?.mode !== "m3u") return;
     adoptProgress(data.channels);
-    relinkSaved(relinkM3u([...load<Channel[]>(scoped("rtec:history"), []), ...load<Channel[]>(scoped("rtec:favs"), [])], data.channels));
+    relinkSaved(relinkM3u([...load<Channel[]>(scoped("rtec:history"), []), ...load<Channel[]>(scoped("rtec:favs"), []), ...load<Channel[]>(scoped("rtec:queue"), [])], data.channels));
   }, [data, catalog, relinkSaved]);
   useEffect(() => {
     const sig = catalog?.mode === "xtream" && !catalog.errors?.length ? catalog.sig : "";
     if (!sig || load(scoped("rtec:linksig"), "") === sig) return;
     let alive = true;
-    const saved = [...load<Channel[]>(scoped("rtec:history"), []), ...load<Channel[]>(scoped("rtec:favs"), [])];
+    const saved = [...load<Channel[]>(scoped("rtec:history"), []), ...load<Channel[]>(scoped("rtec:favs"), []), ...load<Channel[]>(scoped("rtec:queue"), [])];
     (saved.length ? relinkXtream(saved) : Promise.resolve(new Map<string, Channel>()))
       .then((map) => {
         if (!alive) return;
@@ -937,7 +940,7 @@ function Watch({
     // Filme/episodio guardado (historico, "Continuar assistindo", favoritos, vindo de outro aparelho) traz os
     // links de quando foi tocado: a lista pode ter mudado (listas trocadas, copia que saiu do ar, outra versao).
     // Pega o titulo de novo na lista atual, com os links, versoes e reservas de agora; se nao achar, usa o guardado.
-    const stored = saved || history.some((h) => h.id === c0.id) || favorites.some((f) => f.id === c0.id);
+    const stored = saved || history.some((h) => h.id === c0.id) || favorites.some((f) => f.id === c0.id) || watchList.some((f) => f.id === c0.id);
     const fresh =
       xt && stored && (c0.kind === "movie" || (c0.kind === "series" && !!c0.season))
         ? await relinkXtream([c0])
@@ -1208,6 +1211,11 @@ function Watch({
   };
   // Notificacoes: alertas de novos episodios e dos Jogos do dia juntos (sino no topo / item no menu da TV).
   const notifyCount = useNotificationCount();
+  const goQueue = () => {
+    if (page === "queue") return;
+    pushNav();
+    setPage("queue");
+  };
   const goAlerts = () => {
     if (page === "alerts") return;
     pushNav();
@@ -1318,6 +1326,92 @@ function Watch({
     }
     if (item !== c) toast.success(isFavorite(item.id) ? "Série removida dos favoritos" : "Série adicionada aos favoritos");
   };
+
+  // --- Minha fila: o que a pessoa quer assistir, na ordem de prioridade dela (sincroniza com a conta) ---
+  /** Mesma chave para o card da serie e qualquer episodio dela; filmes pelo nome (sobrevive a troca de lista). */
+  const queueKey = (c: Channel) => (c.kind === "series" && !c.series_id && !c.id.startsWith("serie:") ? seriesKeyOf(c) || titleKey(c) : titleKey(c));
+  const inQueue = (c: Channel) => {
+    const k = queueKey(c);
+    return watchList.some((q) => queueKey(q) === k);
+  };
+  const setQueueList = (fn: (old: Channel[]) => Channel[]) =>
+    setWatchList((old) => {
+      const next = fn(old);
+      if (next !== old) saveList("queue", next);
+      return next;
+    });
+  const toggleQueue = (c: Channel) => {
+    const item = favItem(c);
+    const k = queueKey(item);
+    const was = watchList.some((q) => queueKey(q) === k);
+    setQueueList((old) => (was ? old.filter((q) => queueKey(q) !== k) : [...old.filter((q) => queueKey(q) !== k), item]));
+    toast.success(was ? `"${item.name}" saiu da sua fila` : `"${item.name}" entrou na sua fila`, was ? undefined : { description: `Posição ${watchList.length + 1} na fila` });
+  };
+  const moveQueue = (id: string, to: number) =>
+    setQueueList((old) => {
+      const i = old.findIndex((q) => q.id === id);
+      const j = Math.max(0, Math.min(old.length - 1, to));
+      if (i < 0 || i === j) return old;
+      const next = [...old];
+      const [it] = next.splice(i, 1);
+      next.splice(j, 0, it);
+      return next;
+    });
+  const removeQueue = (c: Channel) => {
+    const k = queueKey(c);
+    setQueueList((old) => (old.some((q) => queueKey(q) === k) ? old.filter((q) => queueKey(q) !== k) : old));
+  };
+  /** Episodios de uma serie da fila (M3U: do catalogo; Xtream: do fornecedor). */
+  const episodesOf = async (c: Channel): Promise<Episode[]> => {
+    if (!xt)
+      return channels
+        .filter((x) => x.kind === "series" && episodeInfo(x.name).series === c.name)
+        .map((x) => ({ ...x, ...episodeInfo(x.name) }))
+        .sort((a, b) => a.season - b.season || a.episode - b.episode);
+    const key = c.series_id || c.id.replace(/^s/, "");
+    return api.get<Episode[]>(`/api/player/xtream/series/${encodeURIComponent(key)}?name=${encodeURIComponent(c.name)}`);
+  };
+  /** Comeca um titulo da fila: filme toca de onde parou; serie continua do ultimo EP visto (ou do 1o nao assistido). */
+  const startQueued = async (c: Channel, ask = false) => {
+    if (c.kind !== "series" || (!c.series_id && !c.id.startsWith("serie:"))) return play(c, null, ask);
+    let eps: Episode[];
+    try {
+      eps = (await episodesOf(c)).map((e) => ({ ...e, group: c.name }));
+    } catch {
+      eps = [];
+    }
+    if (!eps.length) {
+      setCurrent(null);
+      openSeriesFrom(c);
+      return;
+    }
+    const sk = queueKey(c);
+    const last = history.find((h) => h.kind === "series" && queueKey(h) === sk);
+    let i = last ? eps.findIndex((e) => e.id === last.id || (e.season === (last.season ?? episodeInfo(last.name).season) && e.episode === (last.episode ?? episodeInfo(last.name).episode))) : -1;
+    if (i >= 0 && fraction(eps[i]) >= WATCHED_AT && i + 1 < eps.length) i += 1;
+    if (i < 0) i = Math.max(0, eps.findIndex((e) => fraction(e) < WATCHED_AT));
+    play(eps[i], eps, ask);
+  };
+  /** Linha de situacao na fila: onde parou na serie ou quanto falta do filme. */
+  const queueStatus = (c: Channel) => {
+    if (c.kind === "series") {
+      const k = queueKey(c);
+      const last = history.find((h) => h.kind === "series" && queueKey(h) === k);
+      if (!last) return "";
+      const info = last.season ? { season: last.season, episode: last.episode ?? 0 } : episodeInfo(last.name);
+      return info.episode ? `Parou em T${info.season} E${info.episode}` : "Já começou";
+    }
+    const f = fraction(c);
+    return f >= WATCHED_AT ? "Já assistido" : f > 0 ? `${Math.round(f * 100)}% assistido` : "";
+  };
+  // Fim do filme ou do ultimo EP da serie: o proximo da fila (o que acabou nao conta).
+  const queueNext = useMemo(() => {
+    if (!current || liveLike(current.kind) || !watchList.length) return null;
+    if (current.kind === "series" && (!playlist || nextEpisode)) return null;
+    const k = queueKey(current);
+    return watchList.find((q) => queueKey(q) !== k && !isLocked(q.group)) ?? null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current, watchList, playlist, nextEpisode, isLocked]);
 
   // Alertas de novos episodios: o servidor confere as series (Xtream); nas listas M3U compara com os EPs do aparelho.
   const epAlerts = useEpAlerts();
@@ -1474,6 +1568,7 @@ function Watch({
           items={[
             { key: "home", label: "Início", icon: Home, active: page === "home", onClick: () => page !== "home" && (pushNav(), setPage("home")) },
             { key: "all", label: "Buscar", icon: Search, active: page === "all", onClick: () => page !== "all" && (pushNav(), setPage("all")) },
+            ...(counts.movie > 0 || counts.series > 0 ? [{ key: "queue", label: "Minha fila", icon: ListVideo, active: page === "queue", onClick: goQueue }] : []),
             ...sections
               .filter((s) => counts[s.key] > 0 || s.key === "live")
               .flatMap((s) => [
@@ -1531,6 +1626,7 @@ function Watch({
               [
                 ["home", "Início", Home],
                 ["all", "Tudo", LayoutGrid],
+                ...(counts.movie > 0 || counts.series > 0 ? ([["queue", "Fila", ListVideo]] as const) : []),
               ] as const
             ).map(([key, label, Icon]) => (
               <button
@@ -1621,8 +1717,27 @@ function Watch({
                 isFavorite={(id) => isFav(history.find((h) => h.id === id) ?? ({ id } as Channel))}
                 onFavorite={toggleFavorite}
                 epg={epg}
+                queue={watchList}
+                onQueue={goQueue}
               />
               </div>
+            ) : page === "queue" ? (
+              <QueuePage
+                items={watchList}
+                tv={tv}
+                status={queueStatus}
+                onStart={(c) => void startQueued(c, true)}
+                onOpen={openItem}
+                onMove={moveQueue}
+                onRemove={(c) => {
+                  removeQueue(c);
+                  toast.success(`"${c.name}" saiu da sua fila`);
+                }}
+                onExplore={() => {
+                  pushNav();
+                  setPage("all");
+                }}
+              />
             ) : page === "alerts" ? (
               <NotificationsPage onOpenSeries={openAlert} onPlay={(c, list) => play(c, list)} onGames={goGames} isLocked={isLocked} currentId={current?.id} tv={tv} />
             ) : page === "games" ? (
@@ -1778,6 +1893,7 @@ function Watch({
                         <Button variant={fav ? "secondary" : "outline"} size="sm" onClick={() => toggleFavorite(card)} aria-pressed={fav}>
                           <Heart className={cn(fav && "fill-destructive text-destructive")} /> {fav ? "Favorita" : "Favoritar série"}
                         </Button>
+                        <QueueButton on={inQueue(card)} onClick={() => toggleQueue(card)} />
                         <Button
                           variant={seriesAlert ? "secondary" : "outline"}
                           size="sm"
@@ -1916,7 +2032,12 @@ function Watch({
           onFavorite={() => toggleFavorite(movie)}
           onPlay={() => play(movie, null)}
           onClose={() => window.history.back()}
-          download={<DownloadButton account={profile.username} item={movie} title={movie.name} />}
+          download={
+            <>
+              <QueueButton on={inQueue(movie)} onClick={() => toggleQueue(movie)} big />
+              <DownloadButton account={profile.username} item={movie} title={movie.name} />
+            </>
+          }
         />
       )}
 
@@ -1932,6 +2053,12 @@ function Watch({
           favorite={isFav(current)}
           onFavorite={() => toggleFavorite(current)}
           onNext={(n) => play(n, undefined, false)}
+          upNext={queueNext}
+          onUpNext={(n) => {
+            removeQueue(current);
+            void startQueued(n);
+          }}
+          onFinished={() => removeQueue(current)}
           onClose={() => setCurrent(null)}
           onVersion={(v) => {
             // Lembra a escolha: os proximos titulos/episodios abrem nessa versao quando ela existir.
@@ -2598,7 +2725,12 @@ function HomePage({
   isFavorite,
   onFavorite,
   epg,
+  queue,
+  onQueue,
 }: {
+  queue: Channel[];
+  /** Abre a pagina "Minha fila" (organizar). */
+  onQueue: () => void;
   newEpisodes: EpAlert[];
   onOpenAlert: (a: EpAlert) => void;
   history: Channel[];
@@ -2613,7 +2745,7 @@ function HomePage({
   epg: Record<string, Programme[]>;
 }) {
   const resume = history.filter((c) => !liveLike(c.kind) && fraction(c) > 0 && fraction(c) < WATCHED_AT);
-  if (!loading && !history.length && !newEpisodes.length) {
+  if (!loading && !history.length && !newEpisodes.length && !queue.length) {
     return (
       <EmptyState
         icon={<History className="h-6 w-6" />}
@@ -2633,6 +2765,19 @@ function HomePage({
         <section>
           <h2 className="mb-3 text-lg font-bold tracking-tight">Continuar assistindo</h2>
           <PosterGrid row items={resume.slice(0, 20).map((c) => ({ ...c, progress: fraction(c), sub: c.kind === "series" ? c.group : undefined }))} activeId={currentId} onSelect={onOpen} />
+        </section>
+      )}
+      {!!queue.length && (
+        <section>
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="flex items-center gap-2 text-lg font-bold tracking-tight">
+              <ListVideo className="h-5 w-5 text-primary" /> Minha fila
+            </h2>
+            <Button variant="ghost" size="sm" onClick={onQueue}>
+              Organizar
+            </Button>
+          </div>
+          <PosterGrid row items={queue.slice(0, 20).map((c, i) => ({ ...c, sub: i === 0 ? "Próximo" : `${i + 1}º da fila` }))} onSelect={onOpen} />
         </section>
       )}
       {!!newEpisodes.length && (
@@ -3076,5 +3221,14 @@ function TvLive({
         )}
       </aside>
     </div>
+  );
+}
+
+/** Botao "Fila": poe ou tira o titulo da "Minha fila". */
+function QueueButton({ on, onClick, big }: { on: boolean; onClick: () => void; big?: boolean }) {
+  return (
+    <Button variant={on ? "secondary" : "outline"} size={big ? undefined : "sm"} onClick={onClick} aria-pressed={on} title={on ? "Tirar da minha fila" : "Pôr na minha fila"}>
+      {on ? <ListChecks className="text-primary" /> : <ListPlus />} {on ? "Na fila" : "Fila"}
+    </Button>
   );
 }

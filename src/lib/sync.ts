@@ -3,21 +3,22 @@ import { allProgress, clearProgress, mergeProgress, onProgressSaved, type Progre
 import { currentProfile, scoped } from "@/lib/profiles";
 import { REC_KEY, type RecKind, type RecPrefs } from "@/lib/recprefs";
 
-// Sincroniza favoritos, historico, progresso e gostos das recomendacoes do perfil com a conta do cliente, para continuar em outro aparelho.
+// Sincroniza favoritos, historico, "Minha fila", progresso e gostos das recomendacoes do perfil com a conta do cliente, para continuar em outro aparelho.
 // O aparelho continua guardando tudo no localStorage (abre rapido e funciona sem rede);
 // as mudancas sobem ao servidor em lotes e, ao abrir ou voltar para o app, vem o que mudou nos outros aparelhos.
 
-type ListKey = "favorites" | "history";
-type Remote = { favorites: Channel[]; favorites_t: number; history: Channel[]; history_t: number; progress: Record<string, Progress>; rec?: Partial<Record<RecKind, RecPrefs>> };
+export type ListKey = "favorites" | "history" | "queue";
+type Remote = { favorites: Channel[]; favorites_t: number; history: Channel[]; history_t: number; queue?: Channel[]; queue_t?: number; progress: Record<string, Progress>; rec?: Partial<Record<RecKind, RecPrefs>> };
 
-const KEYS: Record<ListKey, string> = { favorites: "rtec:favs", history: "rtec:history" };
+export const LIST_KEYS: Record<ListKey, string> = { favorites: "rtec:favs", history: "rtec:history", queue: "rtec:queue" };
+const KEYS = LIST_KEYS;
 const META = "rtec:sync"; // { user }: de qual conta sao os dados do perfil guardados neste aparelho
 const LIST_DELAY = 1500;
 const PROGRESS_DELAY = 30_000; // progresso muda a cada 5 s; sobe no maximo a cada 30 s (economiza gravacoes)
 const KEEPALIVE_MAX = 60_000; // limite do navegador para requisicoes que sobrevivem ao fechar a aba
 
 let user = "";
-const dirty = { favorites: false, history: false, rec: false, progress: new Set<string>() };
+const dirty = { favorites: false, history: false, queue: false, rec: false, progress: new Set<string>() };
 let synced = false; // a primeira conversa com a conta ja terminou (deu certo ou nao)
 let timer: ReturnType<typeof setTimeout> | undefined;
 let dueAt = 0;
@@ -55,7 +56,7 @@ function schedule(ms: number) {
   }, ms);
 }
 
-const hasDirty = () => dirty.favorites || dirty.history || dirty.rec || dirty.progress.size > 0;
+const hasDirty = () => dirty.favorites || dirty.history || dirty.queue || dirty.rec || dirty.progress.size > 0;
 
 /** Avisa que uma lista mudou neste aparelho (ja salva no localStorage). */
 export function listChanged(key: ListKey) {
@@ -124,30 +125,31 @@ async function run(keepalive: boolean) {
   const me = user;
   const profile = currentProfile();
   // Chaves do perfil que esta sendo enviado: se trocar de perfil durante o envio, a resposta e descartada.
-  const keys = { favorites: scoped(KEYS.favorites, profile), history: scoped(KEYS.history, profile), rec: scoped(REC_KEY, profile), meta: scoped(META, profile) };
+  const keys = { favorites: scoped(KEYS.favorites, profile), history: scoped(KEYS.history, profile), queue: scoped(KEYS.queue, profile), rec: scoped(REC_KEY, profile), meta: scoped(META, profile) };
   const meta = readJson<{ user: string } | null>(keys.meta, null);
   const first = meta?.user !== me;
   const body: Record<string, unknown> = {};
-  const sent = { favorites: dirty.favorites, history: dirty.history, rec: dirty.rec, progress: [...dirty.progress] };
+  const sent = { favorites: dirty.favorites, history: dirty.history, queue: dirty.queue, rec: dirty.rec, progress: [...dirty.progress] };
 
   if (first && !meta) {
     // Aparelho que ja usava o app antes da sincronizacao: junta o que estava guardado nele com a conta.
     body.merge = true;
     body.favorites = readJson(keys.favorites, []);
     body.history = readJson(keys.history, []);
+    body.queue = readJson(keys.queue, []);
     body.progress = allProgress();
     body.rec = readJson(keys.rec, {});
   } else if (first) {
     // Outra conta usou este aparelho: comeca so com o que esta na conta atual.
     clearProgress();
   } else {
-    for (const key of ["favorites", "history"] as const) if (sent[key]) body[key] = readJson(keys[key], []);
+    for (const key of ["favorites", "history", "queue"] as const) if (sent[key]) body[key] = readJson(keys[key], []);
     if (sent.rec) body.rec = readJson(keys.rec, {});
     const all = allProgress();
     const progress = Object.fromEntries(sent.progress.filter((id) => all[id]).map((id) => [id, all[id]]));
     if (sent.progress.length) body.progress = progress;
   }
-  dirty.favorites = dirty.history = dirty.rec = false;
+  dirty.favorites = dirty.history = dirty.queue = dirty.rec = false;
   dirty.progress.clear();
 
   let remote: Remote;
@@ -157,6 +159,7 @@ async function run(keepalive: boolean) {
     // Sem rede: tenta de novo depois, sem perder o que mudou.
     if (sent.favorites) dirty.favorites = true;
     if (sent.history) dirty.history = true;
+    if (sent.queue) dirty.queue = true;
     if (sent.rec) dirty.rec = true;
     sent.progress.forEach((id) => dirty.progress.add(id));
     if (!first && hasDirty()) schedule(60_000);
@@ -165,7 +168,7 @@ async function run(keepalive: boolean) {
   }
   if (profile !== currentProfile()) return;
 
-  for (const key of ["favorites", "history"] as const) {
+  for (const key of ["favorites", "history", "queue"] as const) {
     if (dirty[key]) continue; // mudou de novo enquanto enviava: vale a versao deste aparelho
     const items = remote[key] ?? [];
     if (JSON.stringify(items) === JSON.stringify(readJson(keys[key], []))) continue;

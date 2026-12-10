@@ -1030,7 +1030,7 @@ test("sincronizacao: favoritos, historico e ponto onde parou valem em qualquer a
   assert.equal((await call("GET", "/api/player/sync")).status, 401);
   await call("POST", "/api/player/login", { username: "edu", password: "pw" });
   const empty = (await call("GET", "/api/player/sync")).body;
-  assert.deepEqual(empty, { favorites: [], favorites_t: 0, history: [], history_t: 0, progress: {}, rec: {} });
+  assert.deepEqual(empty, { favorites: [], favorites_t: 0, history: [], history_t: 0, queue: [], queue_t: 0, progress: {}, rec: {} });
   const saved = await call("PUT", "/api/player/sync", {
     favorites: [filme, canal, filme, { nope: 1 }],
     history: [canal],
@@ -1056,6 +1056,14 @@ test("sincronizacao: favoritos, historico e ponto onde parou valem em qualquer a
   assert.equal(next.body.progress.m2.p, 60);
   const merged = await call("PUT", "/api/player/sync", { merge: true, favorites: [filme, canal] });
   assert.deepEqual(merged.body.favorites.map((f) => f.id), ["c1", "m1"]);
+
+  // Minha fila: guarda na ordem enviada (sem repetidos) e vale nos outros aparelhos
+  const fila = await call("PUT", "/api/player/sync", { queue: [canal, filme, canal, { nope: 1 }] });
+  assert.deepEqual(fila.body.queue.map((f) => f.id), ["c1", "m1"]);
+  assert.equal(fila.body.queue[1].hack, undefined);
+  assert.ok(fila.body.queue_t > 0);
+  assert.deepEqual((await call("PUT", "/api/player/sync", { queue: [filme, canal] })).body.queue.map((f) => f.id), ["m1", "c1"]);
+  assert.deepEqual(fila.body.favorites.map((f) => f.id), ["c1", "m1"]);
 
   // Gostos das recomendacoes: ficam na conta (outro aparelho nao pergunta de novo)
   const rec = await call("PUT", "/api/player/sync", { rec: { movie: { genres: ["Ação", "Ação", " Drama ", 5], done: true }, live: { genres: ["x"] } } });

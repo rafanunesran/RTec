@@ -789,6 +789,7 @@ export async function exportClientData(c) {
       infantil: !!p.kids,
       favoritos: (s?.favorites || []).map(exportItem),
       historico: (s?.history || []).map(exportItem),
+      fila: (s?.queue || []).map(exportItem),
       progresso: s?.progress || {},
       recomendacoes: Object.fromEntries(REC_KINDS.filter((k) => s?.rec?.[k]).map((k) => [k === "movie" ? "filmes" : "series", s.rec[k].genres || []])),
       protecao_de_tela_escondidos: (s?.rec?.saver || []).map((it) => it.name),
@@ -1189,6 +1190,7 @@ function requireXtream(c) {
 // Um documento por cliente (colecao player_sync), fora do cadastro, para nao invalidar o cache de clientes.
 const MAX_FAVORITES = 500;
 const MAX_HISTORY = 60;
+const MAX_QUEUE = 200; // "Minha fila": o que a pessoa quer assistir, na ordem dela
 const MAX_PROGRESS = 400;
 const MAX_SYNC_BYTES = 900 * 1024; // um documento do Firestore aceita ate 1 MB
 const CHANNEL_TEXT = ["id", "name", "group", "logo", "src", "type", "kind", "epg_id", "playlist_id", "series_id", "parent_series", "cover", "alt", "alt_type", "fallback", "xt_id", "from"];
@@ -1254,7 +1256,7 @@ async function hideSync(req, s) {
   if (!req.hideLinks) return s;
   const servers = await clientServers(req.client, { shieldedOnly: true });
   const fix = (list) => list.map((it) => hideChannel(req.client, it, servers));
-  return { ...s, favorites: fix(s.favorites), history: fix(s.history) };
+  return { ...s, favorites: fix(s.favorites), history: fix(s.history), queue: fix(s.queue) };
 }
 
 async function loadSync(docId) {
@@ -1264,6 +1266,8 @@ async function loadSync(docId) {
     favorites_t: doc.favorites_t || 0,
     history: doc.history || [],
     history_t: doc.history_t || 0,
+    queue: doc.queue || [],
+    queue_t: doc.queue_t || 0,
     progress: doc.progress || {},
     rec: doc.rec || {},
   };
@@ -2952,7 +2956,7 @@ export function createApp() {
       const docId = syncDocId(req.client.id, await requestProfile(req));
       const s = await loadSync(docId);
       let changed = false;
-      for (const [key, max] of [["favorites", MAX_FAVORITES], ["history", MAX_HISTORY]]) {
+      for (const [key, max] of [["favorites", MAX_FAVORITES], ["history", MAX_HISTORY], ["queue", MAX_QUEUE]]) {
         if (!Array.isArray(body[key])) continue;
         let items = body[key].map(cleanChannel).filter(Boolean);
         // Links blindados: nada de link do fornecedor guardado no banco (e devolvido a outros aparelhos).

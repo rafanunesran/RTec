@@ -97,6 +97,9 @@ export default function PlayerOverlay({
   onCast,
   onVersion,
   onSource,
+  upNext,
+  onUpNext,
+  onFinished,
   children,
 }: {
   channel: Channel;
@@ -117,6 +120,11 @@ export default function PlayerOverlay({
   onVersion?: (v: Version) => void;
   /** Trocou na mao para outra lista que tem o mesmo titulo (n = posicao em channel.more, a partir de 1). */
   onSource?: (n: number) => void;
+  /** "Minha fila": proximo titulo da fila, oferecido quando o filme ou a serie (ultimo EP) termina. */
+  upNext?: Channel | null;
+  onUpNext?: (c: Channel) => void;
+  /** O filme ou o ultimo episodio da serie terminou (sai da fila). */
+  onFinished?: () => void;
   /** Janelas abertas por cima do player (ficam dentro dele para aparecer em tela cheia). */
   children?: ReactNode;
 }) {
@@ -394,6 +402,19 @@ export default function PlayerOverlay({
   };
 
   const nearEnd = isVod && next && remaining !== null && remaining < 45;
+  // Fim do filme / da serie com algo na "Minha fila": pergunta se ja quer comecar o proximo (sem contagem).
+  const [ended, setEnded] = useState(false);
+  const [queueDismissed, setQueueDismissed] = useState(false);
+  useEffect(() => {
+    setEnded(false);
+    setQueueDismissed(false);
+  }, [channel.id]);
+  const showQueue =
+    isVod && !next && !!upNext && !!onUpNext && !queueDismissed && (ended || (remaining !== null && remaining < 45) || (marks?.credits != null && !marks.post && st.pos >= marks.credits));
+  const queueRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (showQueue && tvNavigationOn()) queueRef.current?.focus({ preventScroll: true });
+  }, [showQueue]);
   // Com os creditos conhecidos, o "Proximo episodio" aparece quando eles comecam; com cena pos-creditos,
   // so no fim do video. Sem dados, como antes: nos ultimos 45 s.
   const atCredits = isVod && marks?.credits != null && !marks.post && st.pos >= marks.credits;
@@ -630,6 +651,10 @@ export default function PlayerOverlay({
         }}
         onEnded={() => {
           saveProgress(channel, Number.MAX_SAFE_INTEGER, 1);
+          if (!next) {
+            setEnded(true);
+            onFinished?.();
+          }
           // Terminou: a contagem dos creditos continua mesmo com o video parado; sem ela, 5 s.
           if (next && !cancelled.current) {
             autoCount.current = false;
@@ -879,6 +904,30 @@ export default function PlayerOverlay({
             <SkipForward className="h-4 w-4" />
             {countdown !== null ? `Próximo episódio em ${countdown}s` : "Próximo episódio"}
           </button>
+          </div>
+        </div>
+      )}
+
+      {showQueue && upNext && (
+        <div className="absolute bottom-[9.5rem] right-4 z-10 flex max-w-[calc(100%-2rem)] items-center gap-3 rounded-2xl bg-black/80 p-3 pr-4 shadow-lg ring-1 ring-white/20 backdrop-blur">
+          {upNext.logo ? (
+            <img src={upNext.logo} alt="" className="h-20 w-14 shrink-0 rounded-lg object-cover" onError={(e) => (e.currentTarget.style.display = "none")} />
+          ) : null}
+          <div className="min-w-0">
+            <div className="text-xs font-semibold uppercase tracking-wide text-white/60">Próximo da sua fila</div>
+            <div className="line-clamp-2 max-w-[16rem] text-sm font-bold">{upNext.name}</div>
+            <div className="mt-2 flex items-center gap-2">
+              <button
+                ref={queueRef}
+                onClick={() => onUpNext!(upNext)}
+                className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-bold text-black hover:bg-white/90"
+              >
+                <Play className="h-4 w-4 fill-current" /> Começar agora
+              </button>
+              <button onClick={() => setQueueDismissed(true)} className="rounded-full px-3 py-2 text-sm font-semibold text-white/80 ring-1 ring-white/25 hover:bg-white/10">
+                Agora não
+              </button>
+            </div>
           </div>
         </div>
       )}
