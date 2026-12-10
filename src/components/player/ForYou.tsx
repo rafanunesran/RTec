@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Check, Film, Settings2, Sparkles, Star } from "lucide-react";
 import type { Channel } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button, Dialog, Skeleton } from "@/components/ui";
 import type { RecKind } from "@/lib/recprefs";
+import { spreadRows } from "@/lib/recrows";
 
 // Recomendacoes da primeira pagina de Filmes e Series: configuracao de generos (primeira vez)
 // e as fileiras "Para voce" que aparecem antes da lista completa.
@@ -91,26 +92,8 @@ export type ForYouRow = { key: string; title: string; sub?: string; load: () => 
 
 const rowCache = new Map<string, Channel[]>();
 
-function Row({ row, onOpen }: { row: ForYouRow; onOpen: (c: Channel) => void }) {
-  const [items, setItems] = useState<Channel[] | undefined>(() => rowCache.get(row.key));
-  useEffect(() => {
-    if (rowCache.has(row.key)) return setItems(rowCache.get(row.key));
-    setItems(undefined);
-    let alive = true;
-    row
-      .load()
-      .then((r) => {
-        rowCache.set(row.key, r);
-        if (alive) setItems(r);
-      })
-      .catch(() => alive && setItems([]));
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [row.key]);
-
-  if (items && !items.length) return null;
+function Row({ row, items, onOpen }: { row: ForYouRow; items: Channel[] | undefined | null; onOpen: (c: Channel) => void }) {
+  if (items === null || (items && !items.length)) return null;
   return (
     <section className="space-y-2">
       <div className="px-1">
@@ -146,6 +129,31 @@ function Row({ row, onOpen }: { row: ForYouRow; onOpen: (c: Channel) => void }) 
 
 /** "Para você": fileiras pelos generos escolhidos (e pelo ultimo assistido), antes da lista completa. */
 export function ForYou({ kind, rows, configured, onOpen, onEdit }: { kind: RecKind; rows: ForYouRow[]; configured: boolean; onOpen: (c: Channel) => void; onEdit: () => void }) {
+  // Carrega todas as fileiras e so entao reparte os titulos, para o mesmo titulo nao repetir em duas fileiras.
+  const keys = rows.map((r) => r.key).join("\n");
+  const [loaded, setLoaded] = useState<Record<string, Channel[]>>(() => Object.fromEntries(rows.filter((r) => rowCache.has(r.key)).map((r) => [r.key, rowCache.get(r.key)!])));
+  useEffect(() => {
+    let alive = true;
+    for (const r of rows) {
+      if (rowCache.has(r.key)) {
+        const v = rowCache.get(r.key)!;
+        setLoaded((m) => (m[r.key] === v ? m : { ...m, [r.key]: v }));
+        continue;
+      }
+      r.load()
+        .then((v) => {
+          rowCache.set(r.key, v);
+          return v;
+        })
+        .catch(() => [] as Channel[])
+        .then((v) => alive && setLoaded((m) => ({ ...m, [r.key]: v })));
+    }
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keys]);
+  const spread = useMemo(() => (rows.every((r) => loaded[r.key]) ? spreadRows(rows.map((r) => loaded[r.key])) : undefined), [keys, loaded]);
   return (
     <div className="mb-6 space-y-4">
       <div className="flex items-center justify-between gap-3 px-1">
@@ -161,8 +169,8 @@ export function ForYou({ kind, rows, configured, onOpen, onEdit }: { kind: RecKi
           Escolha seus gêneros favoritos para ver aqui {kind === "series" ? "séries escolhidas" : "filmes escolhidos"} para você.
         </button>
       )}
-      {rows.map((r) => (
-        <Row key={r.key} row={r} onOpen={onOpen} />
+      {rows.map((r, i) => (
+        <Row key={r.key} row={r} items={spread?.[i]} onOpen={onOpen} />
       ))}
       <h2 className="px-1 pt-2 text-lg font-bold tracking-tight">{kind === "series" ? "Todas as séries" : "Todos os filmes"}</h2>
     </div>

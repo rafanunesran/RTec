@@ -1289,14 +1289,14 @@ function Watch({
         load: xt
           ? () =>
               api
-                .get<{ items: Channel[] }>(`/api/player/xtream/items?${new URLSearchParams({ section: k, limit: "24", offset: "0", sort: "rating", skip: lockedIds(k), g })}`)
+                .get<{ items: Channel[] }>(`/api/player/xtream/items?${new URLSearchParams({ section: k, limit: "40", offset: "0", sort: "rating", skip: lockedIds(k), g })}`)
                 .then((r) => r.items.filter(ok))
           : () => {
               const list = sortList(
                 channels.filter((c) => c.kind === k && ok(c) && genresOf(c).some((x) => fold(x) === fold(g))),
                 "rating",
               );
-              return Promise.resolve((k === "series" ? asSeriesCards(list) : list).slice(0, 24));
+              return Promise.resolve((k === "series" ? asSeriesCards(list) : list).slice(0, 40));
             },
       });
     }
