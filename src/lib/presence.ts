@@ -55,3 +55,6 @@ export function setWatching(on: boolean) {
   watching = Math.max(0, watching + (on ? 1 : -1));
   if (was !== watching > 0) send();
 }
+
+/** Tem video tocando agora (os downloads baixam mais devagar para nao disputar conexao com o fornecedor). */
+export const isWatching = () => watching > 0;

@@ -5,6 +5,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api, ApiError, type Channel } from "@/lib/api";
 import { tvScreenOn } from "@/lib/tvnav";
+import { isWatching } from "@/lib/presence";
 
 export type DownloadStatus = "queued" | "downloading" | "paused" | "done" | "error";
 
@@ -35,6 +36,8 @@ export type DownloadConfig = { enabled: boolean; max_items: number; days: number
 
 const DB_NAME = "rtec-downloads";
 const CHUNK = 8 * 1024 * 1024;
+/** Pedacos baixados ao mesmo tempo (como os aceleradores de download). Com video tocando, um so. */
+const LANES = 4;
 const MIME: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", mkv: "video/x-matroska", mov: "video/quicktime", avi: "video/x-msvideo" };
 
 // ---------- IndexedDB ----------
@@ -231,7 +234,7 @@ export async function deleteDownloads(filter: (d: Download) => boolean = () => t
   for (const d of list.filter(filter)) await deleteDownload(d.id);
 }
 
-/** Baixa um por vez, em pedacos de 8 MB (continua de onde parou). */
+/** Baixa um titulo por vez, em pedacos de 8 MB (ate 4 pedacos ao mesmo tempo; continua de onde parou). */
 function pump(firstLink?: LinkResponse) {
   if (running) return;
   const d = list.find((x) => x.status === "queued");
@@ -257,6 +260,12 @@ async function expiredLink(res: Response) {
 }
 
 async function run(d0: Download, signal: AbortSignal, firstLink?: LinkResponse) {
+  const ahead = new Map<number, { promise: Promise<Uint8Array | "expired" | null>; abort: AbortController }>();
+  const dropAhead = () => {
+    ahead.forEach((a) => a.abort.abort());
+    ahead.clear();
+  };
+  signal.addEventListener("abort", dropAhead);
   let d: Download = { ...d0, status: "downloading" };
   await putMeta(d);
   setOne(d);
@@ -281,7 +290,54 @@ async function run(d0: Download, signal: AbortSignal, firstLink?: LinkResponse) 
     let working = false; // algum pedaco ja veio por este caminho
     let retries = 0;
     let renewed = 0;
+    // Pedacos seguintes baixados em paralelo (guardados na ordem). Se o fornecedor recusar conexoes a mais
+    // (limite de conexoes da lista), volta a um pedaco por vez neste download.
+    let lanes = LANES;
+    const fetchAhead = async (url: string, from: number, len: number, a: AbortController) => {
+      try {
+        const r = await fetch(url, { headers: { Range: `bytes=${from}-${from + len - 1}` }, signal: a.signal });
+        if (!r.ok) return !direct && r.status === 403 && (await expiredLink(r)) ? "expired" : null;
+        const start = Number(/bytes\s+(\d+)-/.exec(r.headers.get("content-range") || "")?.[1] ?? -1);
+        if (r.status !== 206 || (start !== -1 && start !== from)) return null;
+        const buf = new Uint8Array(await r.arrayBuffer());
+        return buf.byteLength === len ? buf : null;
+      } catch {
+        return null;
+      }
+    };
+    const fillAhead = () => {
+      const want = isWatching() ? 1 : lanes;
+      if (!working || !d.size || want < 2) return;
+      const url = direct ? routes[i].direct! : routes[i].url;
+      for (let k = 0; k < want; k++) {
+        const from = d.done + k * CHUNK;
+        if (from >= d.size || ahead.has(from)) continue;
+        const abort = new AbortController();
+        ahead.set(from, { abort, promise: fetchAhead(url, from, Math.min(CHUNK, d.size - from), abort) });
+      }
+    };
     while (!d.size || d.done < d.size) {
+      fillAhead();
+      const got = ahead.get(d.done);
+      if (got) {
+        ahead.delete(d.done);
+        const buf = await got.promise;
+        if (signal.aborted) return;
+        if (buf instanceof Uint8Array) {
+          const part = d.parts;
+          const next = { ...d, parts: part + 1, done: d.done + buf.byteLength };
+          await tx(["meta", "chunks"], "readwrite", (t) => {
+            t.objectStore("chunks").put(new Blob([buf as BlobPart]), chunkKey(d.id, part));
+            t.objectStore("meta").put(next);
+          });
+          d = next;
+          setOne(d);
+          continue;
+        }
+        // Falhou: este pedaco vai pelo caminho normal (que trata link vencido, troca de caminho e novas tentativas).
+        if (buf === null) lanes = 1;
+        dropAhead();
+      }
       const end = d.done + CHUNK - 1;
       const url = direct ? routes[i].direct! : routes[i].url;
       let res: Response;
@@ -289,6 +345,7 @@ async function run(d0: Download, signal: AbortSignal, firstLink?: LinkResponse) 
         res = await fetch(url, { headers: { Range: `bytes=${d.done}-${end}` }, signal });
       } catch (err) {
         if (signal.aborted) return;
+        dropAhead();
         // Direto do fornecedor pode ser barrado pelo navegador (http em site https, sem permissao): vai pelo servidor.
         if (direct && !working && nextRoute()) continue;
         if (++retries > 4) throw new Error("Sem conexão. Continue quando a internet voltar.");
@@ -300,6 +357,7 @@ async function run(d0: Download, signal: AbortSignal, firstLink?: LinkResponse) 
         break;
       }
       if (!res.ok) {
+        dropAhead();
         if (!direct && res.status === 403 && (await expiredLink(res))) {
           // Link do servidor de video vencido (download longo): pede outro.
           if (++renewed > 2) throw new Error("O link do download expirou. Tente de novo.");
@@ -321,6 +379,7 @@ async function run(d0: Download, signal: AbortSignal, firstLink?: LinkResponse) 
         d = { ...d, pick: i, route: direct ? "direct" : "proxy", ext: routes[i].ext || d.ext };
         await putMeta(d);
       }
+      if (res.status === 200) dropAhead(); // fonte sem pedacos: nada de paralelo
       if (res.status === 200 && d.done > 0) {
         // Fonte sem pedacos (Range): recomeca do zero.
         await removeAll(d.id);
@@ -371,6 +430,8 @@ async function run(d0: Download, signal: AbortSignal, firstLink?: LinkResponse) 
     d = { ...d, status: "error", error: full ? "Sem espaço no aparelho." : (err as Error).message || "Falha ao baixar" };
     await putMeta(d).catch(() => {});
     setOne(d);
+  } finally {
+    dropAhead();
   }
 }
 
