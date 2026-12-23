@@ -157,15 +157,15 @@ export function useDownloadsEnabled() {
   return !!config?.enabled && !tvScreenOn() && typeof indexedDB !== "undefined";
 }
 
-// ---------- So no Wi-Fi (escolha do cliente, guardada no aparelho) ----------
+// ---------- So no Wi-Fi (escolha do cliente, guardada no aparelho; comeca ligada) ----------
 const WIFI_KEY = "rtec:dl-wifi-only";
 type NetInfo = EventTarget & { type?: string };
 const connection = (): NetInfo | undefined => (navigator as Navigator & { connection?: NetInfo }).connection;
 export const wifiOnly = () => {
   try {
-    return localStorage.getItem(WIFI_KEY) === "1";
+    return localStorage.getItem(WIFI_KEY) !== "0"; // comeca ligada
   } catch {
-    return false;
+    return true;
   }
 };
 /** O aparelho diz que esta nos dados moveis (Android; iPhone e computador nao informam). */
@@ -175,8 +175,7 @@ export const canDetectMobileData = () => typeof connection()?.type === "string";
 export const waitingWifi = () => wifiOnly() && onMobileData();
 export function setWifiOnly(on: boolean) {
   try {
-    if (on) localStorage.setItem(WIFI_KEY, "1");
-    else localStorage.removeItem(WIFI_KEY);
+    localStorage.setItem(WIFI_KEY, on ? "1" : "0");
   } catch {
     /* sem armazenamento */
   }
