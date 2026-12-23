@@ -17,6 +17,7 @@ import {
   startDownload,
   useDownloads,
   useDownloadsEnabled,
+  waitingWifi,
   type Download,
 } from "@/lib/downloads";
 
@@ -37,7 +38,8 @@ export function DownloadButton({ account, item, title, compact }: { account: str
     setBusy(true);
     try {
       await startDownload(account, item, title);
-      toast.success("Baixando", { description: `${title}. Acompanhe em Downloads.` });
+      if (waitingWifi()) toast.info("Na fila", { description: `${title}. Começa quando o aparelho entrar no Wi-Fi (dados móveis bloqueados em Configurações).` });
+      else toast.success("Baixando", { description: `${title}. Acompanhe em Downloads.` });
     } catch (err) {
       toast.error((err as Error).message);
     } finally {
@@ -51,7 +53,9 @@ export function DownloadButton({ account, item, title, compact }: { account: str
       : d?.status === "downloading"
         ? `Baixando ${pct(d)}%`
         : d?.status === "queued"
-          ? "Na fila"
+          ? waitingWifi()
+            ? "Aguardando Wi-Fi"
+            : "Na fila"
           : d?.status === "paused"
             ? `Continuar (${pct(d)}%)`
             : d?.status === "error"
@@ -138,7 +142,9 @@ function DownloadList({ account, onWatch }: { account?: string; onWatch: (d: Dow
                       : d.status === "paused"
                         ? `Pausado · ${formatBytes(d.done)}${d.size ? ` de ${formatBytes(d.size)}` : ""}`
                         : d.status === "queued"
-                          ? "Na fila"
+                          ? waitingWifi()
+                            ? "Aguardando Wi-Fi (dados móveis bloqueados)"
+                            : "Na fila"
                           : `Baixando · ${formatBytes(d.done)}${d.size ? ` de ${formatBytes(d.size)}` : ""}`}
                 </div>
                 {d.status !== "done" && (

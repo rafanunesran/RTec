@@ -157,6 +157,47 @@ export function useDownloadsEnabled() {
   return !!config?.enabled && !tvScreenOn() && typeof indexedDB !== "undefined";
 }
 
+// ---------- So no Wi-Fi (escolha do cliente, guardada no aparelho) ----------
+const WIFI_KEY = "rtec:dl-wifi-only";
+type NetInfo = EventTarget & { type?: string };
+const connection = (): NetInfo | undefined => (navigator as Navigator & { connection?: NetInfo }).connection;
+export const wifiOnly = () => {
+  try {
+    return localStorage.getItem(WIFI_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+/** O aparelho diz que esta nos dados moveis (Android; iPhone e computador nao informam). */
+export const onMobileData = () => connection()?.type === "cellular";
+export const canDetectMobileData = () => typeof connection()?.type === "string";
+/** Downloads esperando o Wi-Fi voltar (chave ligada e aparelho nos dados moveis). */
+export const waitingWifi = () => wifiOnly() && onMobileData();
+export function setWifiOnly(on: boolean) {
+  try {
+    if (on) localStorage.setItem(WIFI_KEY, "1");
+    else localStorage.removeItem(WIFI_KEY);
+  } catch {
+    /* sem armazenamento */
+  }
+  onNetChange();
+}
+function onNetChange() {
+  // Entrou nos dados moveis com a chave ligada: para o download atual e deixa na fila esperando o Wi-Fi.
+  if (waitingWifi() && running) {
+    const id = running.id;
+    running.abort.abort();
+    const d = list.find((x) => x.id === id);
+    if (d && d.status === "downloading") {
+      const next = { ...d, status: "queued" as const };
+      void putMeta(next).catch(() => {});
+      setOne(next);
+    }
+  } else emit();
+  pump();
+}
+connection()?.addEventListener?.("change", onNetChange);
+
 // ---------- Baixar ----------
 let running: { id: string; abort: AbortController } | null = null;
 
@@ -236,7 +277,7 @@ export async function deleteDownloads(filter: (d: Download) => boolean = () => t
 
 /** Baixa um titulo por vez, em pedacos de 8 MB (ate 4 pedacos ao mesmo tempo; continua de onde parou). */
 function pump(firstLink?: LinkResponse) {
-  if (running) return;
+  if (running || waitingWifi()) return;
   const d = list.find((x) => x.status === "queued");
   if (!d) return;
   const abort = new AbortController();
@@ -324,6 +365,7 @@ async function run(d0: Download, signal: AbortSignal, firstLink?: LinkResponse) 
         const buf = await got.promise;
         if (signal.aborted) return;
         if (buf instanceof Uint8Array) {
+          if (signal.aborted) return;
           const part = d.parts;
           const next = { ...d, parts: part + 1, done: d.done + buf.byteLength };
           await tx(["meta", "chunks"], "readwrite", (t) => {
@@ -393,7 +435,7 @@ async function run(d0: Download, signal: AbortSignal, firstLink?: LinkResponse) 
       let pending: Uint8Array[] = [];
       let pendingBytes = 0;
       const flush = async () => {
-        if (!pendingBytes) return;
+        if (!pendingBytes || signal.aborted) return;
         const blob = new Blob(pending as BlobPart[]);
         const part = d.parts;
         const next = { ...d, parts: part + 1, done: d.done + pendingBytes };

@@ -13,11 +13,13 @@ import {
   User,
   UserX,
   Users,
+  Wifi,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, type ClientProfile, type PlayerSettings } from "@/lib/api";
 import { formatDate } from "@/lib/utils";
-import { Button, Dialog, Field, Input } from "@/components/ui";
+import { Button, Dialog, Field, Input, Switch } from "@/components/ui";
+import { canDetectMobileData, setWifiOnly, useDownloadsEnabled, wifiOnly } from "@/lib/downloads";
 import { ConnectionsDialog, DevicesDialog } from "@/components/player/Devices";
 import SaverTitlesDialog from "@/components/player/SaverTitles";
 
@@ -48,6 +50,8 @@ export default function SettingsDialog({
   const [locked, setLocked] = useState<string[]>(settings.locked_groups);
   const [sub, setSub] = useState<"" | "devices" | "links" | "saver">("");
   const guest = !!profile.device?.guest;
+  const downloadsOn = useDownloadsEnabled();
+  const [onlyWifi, setOnlyWifi] = useState(wifiOnly);
 
   useEffect(() => {
     if (open) setLocked(settings.locked_groups);
@@ -261,6 +265,29 @@ export default function SettingsDialog({
               </Button>
             </div>
           </section>
+
+          {downloadsOn && (
+            <section className="flex items-center gap-3 rounded-xl border p-4">
+              <div className="min-w-0 flex-1">
+                <h3 className="mb-1 flex items-center gap-2 text-sm font-semibold">
+                  <Wifi className="h-4 w-4 text-primary" /> Baixar só no Wi-Fi
+                </h3>
+                <p className="text-sm text-muted-foreground">
+                  Bloqueia os downloads pelos dados móveis. O que estiver baixando pausa e continua sozinho quando o aparelho entrar no Wi-Fi.
+                  {!canDetectMobileData() && " Este aparelho não informa se está nos dados móveis, então aqui a chave não tem efeito."}
+                </p>
+              </div>
+              <Switch
+                checked={onlyWifi}
+                onChange={(v) => {
+                  setWifiOnly(v);
+                  setOnlyWifi(v);
+                  toast.success(v ? "Downloads só no Wi-Fi" : "Downloads liberados nos dados móveis");
+                }}
+                label="Baixar só no Wi-Fi"
+              />
+            </section>
+          )}
 
           <section className="rounded-xl border p-4">
             <h3 className="mb-1 flex items-center gap-2 text-sm font-semibold">
