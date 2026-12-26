@@ -130,6 +130,17 @@ export async function ensureAdminAccount(db) {
   console.log(`[rtec] Admin inicial criado: ${username} / ${env("ADMIN_PASSWORD") ? "(senha de ADMIN_PASSWORD)" : `${password} (so neste computador)`}`);
 }
 
+/** A senha digitada e a de ADMIN_PASSWORD ou ADMIN_RESET_PASSWORD (so para o usuario ADMIN_USER, padrao "admin"). */
+function envPasswordMatches(admin, password) {
+  const user = env("ADMIN_USER") || "admin";
+  if (String(admin.username).toLowerCase() !== user.toLowerCase()) return false;
+  const typed = Buffer.from(String(password).trim());
+  return [env("ADMIN_RESET_PASSWORD"), env("ADMIN_PASSWORD")].some((v) => {
+    const b = Buffer.from(v);
+    return v && b.length === typed.length && crypto.timingSafeEqual(b, typed);
+  });
+}
+
 /** Com DATA_KEY configurada, cifra os links/senhas do fornecedor que ainda estavam abertos no banco. */
 async function sealStoredSources(db) {
   if (!hasDataKey()) return;
@@ -1386,7 +1397,8 @@ export function createApp() {
     wrap(async (req, res) => {
       const username = String(req.body?.username || "").trim();
       const password = String(req.body?.password || "");
-      let admin = await db().admins.findOne("username", username);
+      // Usuario sem diferenca de maiusculas (o teclado do celular costuma escrever "Admin").
+      let admin = (await db().admins.findOne("username", username)) || (await db().admins.list()).find((a) => String(a.username).toLowerCase() === username.toLowerCase()) || null;
       if (!admin && (await db().admins.list()).length === 0) {
         // Admin apagado no Firestore com o servidor ja rodando: recria na hora.
         await ensureAdminAccount(db());
@@ -1395,7 +1407,13 @@ export function createApp() {
           throw new HttpError(503, "Painel sem administrador: defina ADMIN_PASSWORD nas variaveis da Vercel e faca Redeploy.");
         }
       }
-      if (!admin || !bcrypt.compareSync(password, admin.password_hash)) {
+      if (admin && !bcrypt.compareSync(password, admin.password_hash) && envPasswordMatches(admin, password)) {
+        // Senha das variaveis da Vercel (ADMIN_PASSWORD ou ADMIN_RESET_PASSWORD) sempre abre a conta do ADMIN_USER
+        // e passa a ser a senha salva: recupera o acesso mesmo se o reset ja tinha sido usado antes com esse valor.
+        admin = await db().admins.update(admin.id, { password_hash: bcrypt.hashSync(password.trim(), 10) });
+        console.log(`[rtec] Admin "${admin.username}" entrou com a senha das variaveis da Vercel.`);
+      }
+      if (!admin || !bcrypt.compareSync(password.trim(), admin.password_hash) && !bcrypt.compareSync(password, admin.password_hash)) {
         console.warn(`[rtec] Login de admin recusado para "${username}": ${admin ? "senha incorreta" : "usuario nao existe"}`);
         throw new HttpError(401, "Usuario ou senha invalidos");
       }

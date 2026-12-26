@@ -40,7 +40,7 @@ export default function Login() {
             <p className="text-sm text-muted-foreground">Entre para gerenciar clientes, logins e listas M3U.</p>
           </div>
           <Field label="Usuário">
-            <Input className="h-11" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoFocus required />
+            <Input className="h-11" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoFocus required />
           </Field>
           <Field label="Senha">
             <PasswordInput className="h-11" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />

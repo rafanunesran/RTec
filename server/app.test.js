@@ -1924,3 +1924,18 @@ test("clima do Inicio: local aproximado pelo IP (cabecalhos da Vercel)", async (
   });
   assert.deepEqual(await r.json(), { lat: -23.55, lon: -46.63, city: "São Paulo" });
 });
+
+test("senha das variaveis da Vercel sempre abre o admin, e o usuario ignora maiusculas", async () => {
+  cookie = "";
+  assert.equal((await call("POST", "/api/auth/login", { username: "Admin", password: "secret123" })).status, 200);
+  const pw = await call("POST", "/api/auth/password", { current: "secret123", next: "trocada-no-painel" });
+  assert.equal(pw.status, 200, JSON.stringify(pw.body));
+  cookie = "";
+  assert.equal((await call("POST", "/api/auth/login", { username: "admin", password: "trocada-no-painel" })).status, 200);
+  cookie = "";
+  // Esqueceu a senha do painel: a de ADMIN_PASSWORD (ou ADMIN_RESET_PASSWORD) da Vercel entra e vira a senha salva.
+  assert.equal((await call("POST", "/api/auth/login", { username: "admin", password: "secret123 " })).status, 200);
+  cookie = "";
+  assert.equal((await call("POST", "/api/auth/login", { username: "admin", password: "trocada-no-painel" })).status, 401);
+  assert.equal((await call("POST", "/api/auth/login", { username: "outro", password: "secret123" })).status, 401);
+});
