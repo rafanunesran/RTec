@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, ChevronsUp, ListChecks, ListPlus, ListVideo, Bell, BellRing, CalendarClock, ArrowUpDown, SlidersHorizontal, Check, CheckCircle2, ChevronDown, ChevronRight, Clapperboard, Download, Film, Heart, History, Home, KeyRound, LayoutGrid, Loader2, Lock, Play, QrCode, Radio, RotateCw, Search, Settings, Share, SquarePlus, Trash2, Trophy, Tv, X } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, ChevronsUp, ListChecks, ListPlus, ListVideo, Bell, BellRing, CalendarClock, ArrowUpDown, SlidersHorizontal, BellPlus, Check, CheckCircle2, ChevronDown, ChevronRight, Clapperboard, Download, Film, Heart, History, Home, KeyRound, LayoutGrid, Loader2, Lock, Play, QrCode, Radio, RotateCw, Search, Settings, Share, SquarePlus, Trash2, Trophy, Tv, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, isListExpired, type Catalog, type Channel, type ChannelsResponse, type ClientProfile, type PlayerSettings, type Programme } from "@/lib/api";
 import { APK_URL, useApkAvailable, useInstall } from "@/lib/pwa";
@@ -22,12 +22,14 @@ import PinDialog from "@/components/player/PinDialog";
 import SettingsDialog from "@/components/player/SettingsDialog";
 import AppUpdatePrompt from "@/components/player/AppUpdatePrompt";
 import NotificationsPage, { CountBadge, useNotificationCount } from "@/components/player/Notifications";
+import WishPage from "@/components/player/WishPage";
+import { findInList, wishFound, useWishes, type SeriesCard } from "@/lib/wishlist";
 import { Avatar, ProfilePicker } from "@/components/player/Profiles";
 import ListExpired from "@/components/player/ListExpired";
 import QueuePage from "@/components/player/QueuePage";
 import { QrLoginPanel } from "@/components/player/QrLogin";
 import GamesPage, { GameAlerts } from "@/components/player/Games";
-import { alertOn, epLabel, favoriteAdded, favoriteRemoved, loadEpAlerts, markSeen, markShown, resetEpAlerts, setEpAlert, shouldShow, useEpAlerts, type EpAlert } from "@/lib/epalerts";
+import { alertOn, epLabel, favoriteAdded, favoriteRemoved, loadEpAlerts, markSeen, markShown, resetEpAlerts, setEpAlert, shouldShow, snapshot, useEpAlerts, type EpAlert } from "@/lib/epalerts";
 import Screensaver, { saverItem, type SaverItem } from "@/components/player/Screensaver";
 import { tvScreenOn } from "@/lib/tvnav";
 import HomeWeather from "@/components/player/HomeWeather";
@@ -49,7 +51,7 @@ const ADULT = /(adult|xxx|\+18|18\+|adulto|er[oó]tic|hot\b|sexy|porn)/i;
 type Section = Channel["kind"];
 /** TV ao vivo e radios: lista de canais (sem ponto onde parou, sem filtros de filme). */
 const liveLike = (k: string) => k === "live" || k === "radio";
-type Page = "home" | "all" | "section" | "games" | "alerts" | "queue";
+type Page = "home" | "all" | "section" | "games" | "alerts" | "queue" | "wish";
 
 /** Minusculas e sem acentos (busca). */
 const fold = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -1221,6 +1223,14 @@ function Watch({
     pushNav();
     setPage("alerts");
   };
+  // "Quero assistir": busca series fora da lista e avisa quando chegarem.
+  const [wishQuery, setWishQuery] = useState("");
+  const goWish = (q = "") => {
+    setWishQuery(q);
+    if (page === "wish") return;
+    pushNav();
+    setPage("wish");
+  };
   const openItem = (c: Channel) =>
     c.kind === "series" && (c.series_id || c.id.startsWith("serie:")) ? openSeriesFrom(c) : c.kind === "movie" ? openMovie(c) : play(c, null);
 
@@ -1418,17 +1428,17 @@ function Watch({
   const channelsRef = useRef(channels);
   channelsRef.current = channels;
   const listReady = xt || channels.length > 0;
+  const alertEpisodes = (a: EpAlert) => {
+    if (!a.id.startsWith("serie:")) return null;
+    return channelsRef.current.filter((x) => x.kind === "series" && episodeInfo(x.name).series === a.name).map((x) => episodeInfo(x.name));
+  };
   useEffect(() => resetEpAlerts(), []);
   useEffect(() => {
     if (!catalog || !listReady) return;
-    const episodesOf = (a: EpAlert) => {
-      if (!a.id.startsWith("serie:")) return null;
-      return channelsRef.current.filter((x) => x.kind === "series" && episodeInfo(x.name).series === a.name).map((x) => episodeInfo(x.name));
-    };
-    void loadEpAlerts(episodesOf, true);
-    const onVisible = () => document.visibilityState === "visible" && void loadEpAlerts(episodesOf);
+    void loadEpAlerts(alertEpisodes, true);
+    const onVisible = () => document.visibilityState === "visible" && void loadEpAlerts(alertEpisodes);
     document.addEventListener("visibilitychange", onVisible);
-    const t = setInterval(() => void loadEpAlerts(episodesOf), 30 * 60_000);
+    const t = setInterval(() => void loadEpAlerts(alertEpisodes), 30 * 60_000);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
       clearInterval(t);
@@ -1443,6 +1453,33 @@ function Watch({
   }, [series?.episodes, seriesAlert]);
   const newEpisodes = epAlerts.filter((a) => a.new > 0);
   const openAlert = (a: EpAlert) => openSeriesFrom(seriesCard(a.series_id || a.name, a.name, a.logo));
+  const openWishSeries = (c: SeriesCard) => openSeriesFrom(seriesCard(xt ? c.series_id || c.id.replace(/^s/, "") : c.name, c.name, c.logo));
+
+  // Listas M3U: as series da lista (o aparelho confere se uma serie de "Quero assistir" chegou).
+  const m3uSeries = (): SeriesCard[] => {
+    if (xt) return [];
+    const seen = new Map<string, SeriesCard>();
+    for (const c of channelsRef.current) {
+      if (c.kind !== "series" || isLocked(c.group)) continue;
+      const name = episodeInfo(c.name).series;
+      if (!seen.has(name)) seen.set(name, { id: `serie:${name}`, name, logo: c.logo });
+    }
+    return [...seen.values()];
+  };
+  const wishes = useWishes();
+  useEffect(() => {
+    if (xt || !listReady || !wishes.some((w) => !w.found)) return;
+    const list = m3uSeries();
+    if (!list.length) return;
+    for (const w of wishes) {
+      if (w.found) continue;
+      const hit = findInList(w, list);
+      if (!hit) continue;
+      const eps = channelsRef.current.filter((x) => x.kind === "series" && episodeInfo(x.name).series === hit.name).map((x) => episodeInfo(x.name));
+      void wishFound(w.key, hit, eps.length ? snapshot(eps) : null).then(() => loadEpAlerts(alertEpisodes, true));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wishes, listReady, xt, catalog]);
 
   const logout = async () => {
     await api.post("/api/player/logout").catch(() => {});
@@ -1569,6 +1606,7 @@ function Watch({
             { key: "home", label: "Início", icon: Home, active: page === "home", onClick: () => page !== "home" && (pushNav(), setPage("home")) },
             { key: "all", label: "Buscar", icon: Search, active: page === "all", onClick: () => page !== "all" && (pushNav(), setPage("all")) },
             ...(counts.movie > 0 || counts.series > 0 ? [{ key: "queue", label: "Minha fila", icon: ListVideo, active: page === "queue", onClick: goQueue }] : []),
+            { key: "wish", label: "Quero assistir", icon: BellPlus, active: page === "wish", onClick: () => goWish() },
             ...sections
               .filter((s) => counts[s.key] > 0 || s.key === "live")
               .flatMap((s) => [
@@ -1627,6 +1665,7 @@ function Watch({
                 ["home", "Início", Home],
                 ["all", "Tudo", LayoutGrid],
                 ...(counts.movie > 0 || counts.series > 0 ? ([["queue", "Fila", ListVideo]] as const) : []),
+                ["wish", "Quero assistir", BellPlus],
               ] as const
             ).map(([key, label, Icon]) => (
               <button
@@ -1739,7 +1778,9 @@ function Watch({
                 }}
               />
             ) : page === "alerts" ? (
-              <NotificationsPage onOpenSeries={openAlert} onPlay={(c, list) => play(c, list)} onGames={goGames} isLocked={isLocked} currentId={current?.id} tv={tv} />
+              <NotificationsPage onOpenSeries={openAlert} onOpenWish={openWishSeries} onWish={() => goWish()} onPlay={(c, list) => play(c, list)} onGames={goGames} isLocked={isLocked} currentId={current?.id} tv={tv} />
+            ) : page === "wish" ? (
+              <WishPage key={wishQuery} tv={tv} initialQuery={wishQuery} inList={(s) => (xt ? null : findInList(s, m3uSeries()))} onOpenSeries={openWishSeries} />
             ) : page === "games" ? (
               <GamesPage onPlay={(c, list) => play(c, list)} isLocked={isLocked} currentId={current?.id} tv={tv} />
             ) : page === "all" ? (
@@ -1755,6 +1796,7 @@ function Watch({
                 currentId={current?.id}
                 isFavorite={isFavorite}
                 onFavorite={toggleFavorite}
+                onWish={goWish}
               />
             ) : tv && liveLike(section) ? (
               <TvLive
@@ -2828,7 +2870,9 @@ function AllPage({
   currentId,
   isFavorite,
   onFavorite,
+  onWish,
 }: {
+  onWish: (q: string) => void;
   query: string;
   onQuery: (q: string) => void;
   result: { loading: boolean; data: Record<Section, { total: number; items: Channel[] }> } | null;
@@ -2859,7 +2903,16 @@ function AllPage({
           ))}
         </div>
       ) : nothing ? (
-        <EmptyState icon={<Search className="h-6 w-6" />} title="Nada encontrado" text="Tente outro nome." />
+        <EmptyState
+          icon={<Search className="h-6 w-6" />}
+          title="Nada encontrado"
+          text="Se for uma série que ainda não está na sua lista, podemos avisar quando ela chegar."
+          action={
+            <Button variant="outline" onClick={() => onWish(query.trim())}>
+              <BellPlus /> Avisar quando chegar
+            </Button>
+          }
+        />
       ) : (
         kinds.map(({ key, label }) => {
           const r = result.data[key];
@@ -2886,6 +2939,15 @@ function AllPage({
             </section>
           );
         })
+      )}
+      {result && !result.loading && !nothing && query.trim().length >= 2 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-dashed p-4 text-sm text-muted-foreground">
+          <BellPlus className="h-5 w-5 shrink-0 text-primary" />
+          <span className="min-w-0 flex-1">Não achou a série que queria? Busque em todas as séries, mesmo as que ainda não saíram, e receba um aviso quando chegar.</span>
+          <Button variant="outline" size="sm" onClick={() => onWish(query.trim())}>
+            Buscar em todas as séries <ChevronRight />
+          </Button>
+        </div>
       )}
     </div>
   );

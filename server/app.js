@@ -20,6 +20,7 @@ import { getAgenda, leagueList, matchGames } from "./games.js";
 import { MARKS_V, RETRY_FAILED_MS, cleanMarks, markKey, neighbors, publicEpisodeMarks } from "./marks.js";
 import { MONITOR_EVERY_MS, SLOW_MS, checkAll, cleanGroups, failoverMap, moveToSibling, originOf, swapOrigin, recordResults, sameNameServers, serverTargets, siblingsOf, summarize } from "./servermon.js";
 import { CHECK_EVERY_MS, alertList, alertTargets, checkAlerts, cleanSeries, markSeen, readSnap, setAlert } from "./epalerts.js";
+import { applyDetails, checkWishes, cleanWish, findInCatalog, searchShows, setWish, showDetails, wishList } from "./wishlist.js";
 
 const COOKIE = "rtec_session";
 const CLIENT_COOKIE = "rtec_player";
@@ -3026,14 +3027,24 @@ export function createApp() {
       const c = req.client;
       const docId = syncDocId(c.id, await requestProfile(req));
       const [doc, s] = await Promise.all([db().alerts.get(docId).then((d) => d || {}), loadSync(docId)]);
-      const targets = alertTargets(doc, s.favorites);
+      let targets = alertTargets(doc, s.favorites);
       const cat = catalogFor(c);
-      if (cat && targets.length && Date.now() - (doc.checked_at || 0) > CHECK_EVERY_MS) {
-        await checkAlerts(doc, targets, (t) => cat.episodes(t.series_id));
+      const wishes = Object.keys(doc.wish || {}).length;
+      if ((cat ? targets.length || wishes : wishes) && Date.now() - (doc.checked_at || 0) > CHECK_EVERY_MS) {
+        // "Quero assistir": detalhes do dia e, na lista Xtream, se a serie ja chegou (o alerta de EPs dela liga sozinho).
+        if (wishes) {
+          const items = cat ? await seriesCards(c, cat).catch(() => null) : null;
+          for (const e of await checkWishes(doc, { catalogItems: items })) {
+            if (doc.series?.[e.found.id]?.on !== false) setAlert(doc, e.found, true, null);
+          }
+          targets = alertTargets(doc, s.favorites);
+        }
+        if (cat && targets.length) await checkAlerts(doc, targets, (t) => cat.episodes(t.series_id));
+        else doc.checked_at = Date.now();
         await db().alerts.set(docId, doc);
       }
       res.setHeader("Cache-Control", "no-store");
-      res.json({ mode: cat ? "xtream" : "m3u", checked_at: doc.checked_at || 0, items: alertList(doc, targets) });
+      res.json({ mode: cat ? "xtream" : "m3u", checked_at: doc.checked_at || 0, items: alertList(doc, targets), wish: wishList(doc) });
     }),
   );
 
@@ -3067,6 +3078,86 @@ export function createApp() {
       const e = doc.series?.[s.id];
       if (e?.base?.count === snap.count && e.base.top === snap.top && e.cur?.count === snap.count && e.cur.top === snap.top) return res.json({ ok: true });
       markSeen(doc, s, snap);
+      await db().alerts.set(docId, doc);
+      res.json({ ok: true });
+    }),
+  );
+
+  // ---------- "Quero assistir" (wishlist.js): series fora da lista do cliente, com aviso quando chegarem ----------
+  /** Series da lista Xtream do cliente no formato do card (id, nome, capa, ano). */
+  async function seriesCards(c, cat) {
+    const raw = await cat.items("series", "");
+    return raw.map((it) => {
+      const ch = xtreamChannel(c, it, "", false, cat.sources);
+      return { id: ch.id, name: ch.name, logo: ch.logo, series_id: ch.series_id || "", year: ch.year || 0 };
+    });
+  }
+
+  // Busca qualquer serie (TMDB ou TVmaze). Na lista Xtream ja diz quais estao na lista do cliente;
+  // nas listas M3U o aparelho confere sozinho.
+  app.get(
+    "/api/player/discover",
+    requireClient,
+    wrap(async (req, res) => {
+      const c = req.client;
+      const found = await searchShows(String(req.query.q || ""));
+      const cat = found.length ? catalogFor(c) : null;
+      const items = cat ? await seriesCards(c, cat).catch(() => null) : null;
+      res.setHeader("Cache-Control", "private, max-age=600");
+      res.json({ mode: cat ? "xtream" : "m3u", items: found.map((s) => ({ ...s, in_list: items ? findInCatalog(s, items) : null })) });
+    }),
+  );
+
+  // Guarda (on: true) ou tira (on: false) uma serie da lista "Quero assistir" do perfil.
+  app.put(
+    "/api/player/wishlist",
+    requireClient,
+    wrap(async (req, res) => {
+      const w = cleanWish(req.body);
+      if (!w) throw new HttpError(400, "Serie invalida");
+      const on = req.body.on !== false;
+      const docId = syncDocId(req.client.id, await requestProfile(req));
+      const doc = (await db().alerts.get(docId)) || {};
+      setWish(doc, w, on);
+      if (on && !doc.wish[w.key].dt) {
+        const d = await showDetails(w.key);
+        if (d) doc.wish[w.key] = applyDetails(doc.wish[w.key], d);
+      }
+      await db().alerts.set(docId, doc);
+      res.json({ ok: true, item: on ? wishList({ wish: { [w.key]: doc.wish[w.key] } })[0] : null });
+    }),
+  );
+
+  // Lista M3U: o aparelho achou a serie na lista do cliente (o alerta de EPs dela liga junto).
+  app.post(
+    "/api/player/wishlist/found",
+    requireClient,
+    wrap(async (req, res) => {
+      const key = String(req.body?.key || "");
+      const s = cleanSeries(req.body);
+      if (!s) throw new HttpError(400, "Serie invalida");
+      const docId = syncDocId(req.client.id, await requestProfile(req));
+      const doc = (await db().alerts.get(docId)) || {};
+      const e = doc.wish?.[key];
+      if (!e) return res.json({ ok: false });
+      if (e.found?.id === s.id) return res.json({ ok: true });
+      e.found = { ...s, at: Date.now() };
+      if (doc.series?.[s.id]?.on !== false) setAlert(doc, s, true, readSnap(req.body));
+      await db().alerts.set(docId, doc);
+      res.json({ ok: true });
+    }),
+  );
+
+  // O cliente viu o aviso "Chegou na sua lista": sai do "Quero assistir" (o alerta de EPs continua).
+  app.post(
+    "/api/player/wishlist/seen",
+    requireClient,
+    wrap(async (req, res) => {
+      const key = String(req.body?.key || "");
+      const docId = syncDocId(req.client.id, await requestProfile(req));
+      const doc = (await db().alerts.get(docId)) || {};
+      if (!doc.wish?.[key]) return res.json({ ok: true });
+      delete doc.wish[key];
       await db().alerts.set(docId, doc);
       res.json({ ok: true });
     }),

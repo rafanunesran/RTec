@@ -698,6 +698,31 @@ test("alertas de novos episodios: favorita entra sozinha, sino liga e desliga, p
   await call("PUT", "/api/player/sync", { favorites: [] });
 });
 
+test("quero assistir: guarda serie de fora da lista e avisa quando ela chega (alerta de EPs liga junto)", async () => {
+  cookie = "";
+  await call("POST", "/api/player/login", { username: "TiaX", password: "Sen@1" });
+  assert.deepEqual((await call("GET", "/api/player/discover?q=x")).body.items, [], "termo curto ou sem internet: nada");
+  assert.equal((await call("PUT", "/api/player/wishlist", { key: "zzz", name: "X" })).status, 400);
+  const fora = await call("PUT", "/api/player/wishlist", { key: "tvmaze:1", name: "Serie Que Nao Existe", year: 2027, status: "upcoming", premiere: "2027-05-01" });
+  assert.equal(fora.body.item.premiere, "2027-05-01");
+  await call("PUT", "/api/player/wishlist", { key: "tvmaze:2", name: "Outra", original: "Serie Teste", on: true });
+  // Forca a proxima conferida (o servidor confere no maximo a cada 3 h).
+  const { getStore } = await import("./store/index.js");
+  const docId = (await getStore().clients.findOne("username", "tiax"))?.id || (await getStore().clients.list()).find((c) => /^tiax$/i.test(c.username))?.id;
+  const doc = await getStore().alerts.get(docId);
+  await getStore().alerts.set(docId, { ...doc, checked_at: 0 });
+  const r = (await call("GET", "/api/player/alerts")).body;
+  const byKey = Object.fromEntries(r.wish.map((w) => [w.key, w]));
+  assert.equal(byKey["tvmaze:1"].found, null);
+  assert.equal(byKey["tvmaze:2"].found?.id, "s70", "achou pelo nome original");
+  assert.equal(r.wish[0].key, "tvmaze:2", "as que chegaram vem primeiro");
+  assert.ok(r.items.some((i) => i.id === "s70"), "alerta de novos episodios ligou");
+  await call("POST", "/api/player/wishlist/seen", { key: "tvmaze:2" });
+  await call("PUT", "/api/player/wishlist", { key: "tvmaze:1", name: "Serie Que Nao Existe", on: false });
+  await call("PUT", "/api/player/alerts", { id: "s70", series_id: "70", name: "Serie Teste", on: null });
+  assert.deepEqual((await call("GET", "/api/player/alerts")).body.wish, []);
+});
+
 test("pular intro: servidor de video analisa o episodio com o vizinho e o resultado fica guardado", async () => {
   cookie = "";
   await call("POST", "/api/player/login", { username: "TiaX", password: "Sen@1" });

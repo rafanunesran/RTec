@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { Bell, BellOff, BellRing, ChevronRight, Clapperboard, Trophy, X } from "lucide-react";
+import { Bell, BellOff, BellPlus, BellRing, ChevronRight, Clapperboard, Trophy, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, type Channel, type Game, type GamesResponse } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button, EmptyState } from "@/components/ui";
 import { epLabel, setEpAlert, useEpAlerts, type EpAlert } from "@/lib/epalerts";
+import { useWishes, wishSeen, type SeriesCard, type Wish } from "@/lib/wishlist";
 import { loadAlerts, loadPrefs, markGamesSeen, removeAlert, unseenGames, useGamesStore, type GameAlert } from "@/lib/gameprefs";
 import { GameCard, dayKey, dayLabel, hour, useNow } from "./Games";
 
@@ -15,7 +16,8 @@ import { GameCard, dayKey, dayLabel, hour, useNow } from "./Games";
 export function useNotificationCount() {
   const eps = useEpAlerts();
   const games = useGamesStore(loadAlerts);
-  return eps.filter((a) => a.new > 0).length + unseenGames(games).length;
+  const wishes = useWishes();
+  return eps.filter((a) => a.new > 0).length + unseenGames(games).length + wishes.filter((w) => w.found).length;
 }
 
 /** Bolinha com o numero, por cima do icone do sino. */
@@ -35,6 +37,8 @@ export function CountBadge({ count, className }: { count: number; className?: st
 
 export default function NotificationsPage({
   onOpenSeries,
+  onOpenWish,
+  onWish,
   onPlay,
   onGames,
   isLocked,
@@ -42,6 +46,8 @@ export default function NotificationsPage({
   tv,
 }: {
   onOpenSeries: (a: EpAlert) => void;
+  onOpenWish: (s: SeriesCard) => void;
+  onWish: () => void;
   onPlay: (c: Channel, list: Channel[]) => void;
   onGames: () => void;
   isLocked: (group: string) => boolean;
@@ -49,6 +55,7 @@ export default function NotificationsPage({
   tv?: boolean;
 }) {
   const eps = useEpAlerts();
+  const wishes = useWishes();
   const alerts = useGamesStore(loadAlerts);
   const prefs = useGamesStore(loadPrefs);
   const now = useNow();
@@ -88,20 +95,35 @@ export default function NotificationsPage({
     toast("Alerta removido");
   };
 
+  const arrived = wishes.filter((w) => w.found);
+  const waiting = wishes.length - arrived.length;
+  const openArrived = (w: Wish) => {
+    wishSeen(w.key);
+    onOpenWish(w.found!);
+  };
+  const wishButton = (
+    <Button variant="outline" onClick={onWish}>
+      <BellPlus /> {waiting ? `Quero assistir (${waiting} aguardando)` : "Buscar séries para avisar"}
+    </Button>
+  );
+
   const title = cn("mb-3 flex items-center gap-2 font-bold tracking-tight", tv ? "text-xl" : "text-base");
 
-  if (!eps.length && !games.length) {
+  if (!eps.length && !games.length && !wishes.length) {
     return (
       <div className="space-y-5">
         <h2 className={cn("font-bold tracking-tight", tv ? "text-2xl" : "text-lg")}>Notificações</h2>
         <EmptyState
           icon={<Bell className="h-6 w-6" />}
           title="Nenhum alerta criado"
-          text="Toque em “Avisar novos episódios” numa série (as favoritas entram sozinhas) ou em “Alertar” num jogo. Os avisos aparecem aqui."
+          text="Toque em “Avisar novos episódios” numa série (as favoritas entram sozinhas) ou em “Alertar” num jogo. Também dá para buscar qualquer série, mesmo as que ainda não saíram, e ser avisado quando chegar na sua lista."
           action={
-            <Button variant="outline" onClick={onGames}>
-              <Trophy /> Ver Jogos do dia
-            </Button>
+            <div className="flex flex-wrap justify-center gap-2">
+              {wishButton}
+              <Button variant="outline" onClick={onGames}>
+                <Trophy /> Ver Jogos do dia
+              </Button>
+            </div>
           }
         />
       </div>
@@ -134,7 +156,34 @@ export default function NotificationsPage({
 
   return (
     <div className="space-y-8">
-      <h2 className={cn("font-bold tracking-tight", tv ? "text-2xl" : "text-lg")}>Notificações</h2>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className={cn("font-bold tracking-tight", tv ? "text-2xl" : "text-lg")}>Notificações</h2>
+        {wishButton}
+      </div>
+
+      {!!arrived.length && (
+        <section>
+          <h3 className={title}>
+            <BellPlus className="h-5 w-5 text-primary" /> Chegaram na sua lista
+          </h3>
+          <ul className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+            {arrived.map((w) => (
+              <li key={w.key} className="flex items-center gap-1 rounded-2xl border border-primary/50 bg-primary/[0.06] p-1.5">
+                <button onClick={() => openArrived(w)} className="flex min-w-0 flex-1 items-center gap-3 rounded-xl p-1.5 text-left transition-colors hover:bg-muted focus-visible:bg-muted">
+                  <div className="flex h-14 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted ring-1 ring-border">
+                    {w.poster || w.found?.logo ? <img src={w.poster || w.found!.logo} alt="" loading="lazy" className="h-full w-full object-cover" onError={(e) => (e.currentTarget.style.display = "none")} /> : <Clapperboard className="h-4 w-4 text-muted-foreground" />}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-semibold">{w.name}</div>
+                    <div className="truncate text-xs text-primary">Chegou na sua lista · toque para abrir</div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {!!withNew.length && (
         <section>

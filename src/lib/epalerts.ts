@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { currentProfile, scoped } from "./profiles";
+import { receiveWishes, resetWishes, type Wish } from "./wishlist";
 
 // Alertas de novos episodios, por perfil. Na lista Xtream o servidor confere os episodios no fornecedor
 // (no maximo a cada 3 h); nas listas M3U o aparelho ja tem todos os episodios e so compara com o que o cliente viu.
@@ -18,7 +19,7 @@ export type EpAlert = {
   season: number;
   episode: number;
 };
-type Response = { mode: "xtream" | "m3u"; checked_at: number; items: EpAlert[] };
+type Response = { mode: "xtream" | "m3u"; checked_at: number; items: EpAlert[]; wish?: Wish[] };
 /** Serie do jeito que o servidor guarda (id do card da serie, igual ao dos favoritos). */
 export type SeriesRef = { id: string; name: string; logo: string; series_id?: string };
 
@@ -72,6 +73,7 @@ export function loadEpAlerts(episodesOf: (a: EpAlert) => { season?: number; epis
     .get<Response>(`/api/player/alerts${q()}`)
     .then((r) => {
       if (profile !== currentProfile() || owner !== profile) return;
+      receiveWishes(r.wish, profile);
       let list = r.items;
       if (r.mode === "m3u") {
         list = list.map((a) => {
@@ -99,6 +101,7 @@ export function loadEpAlerts(episodesOf: (a: EpAlert) => { season?: number; epis
 
 /** Troca de perfil ou de conta: esquece os alertas do anterior. */
 export function resetEpAlerts() {
+  resetWishes();
   owner = currentProfile();
   loading = null;
   items = [];
