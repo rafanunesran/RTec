@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { api, ApiError, isListExpired, type Catalog, type Channel, type ChannelsResponse, type ClientProfile, type PlayerSettings, type Programme } from "@/lib/api";
 import { APK_URL, useApkAvailable, useInstall } from "@/lib/pwa";
 import { cn, formatDate } from "@/lib/utils";
-import { Button, Dialog, EmptyState, Field, Input, Select, Skeleton } from "@/components/ui";
+import { Button, Dialog, EmptyState, Field, Input, PasswordInput, Select, Skeleton } from "@/components/ui";
 import Logo from "@/components/Logo";
 import PlayerOverlay from "@/components/player/PlayerOverlay";
 import { MovieDetails, Recommendations, TitleHeader, useTitleInfo } from "@/components/player/TitleDetails";
@@ -418,7 +418,7 @@ function PlayerLogin({ notice, onLogin, onExpired }: { notice?: string; onLogin:
               <Input className="h-11" value={username} onChange={(e) => setUsername(e.target.value)} autoCapitalize="none" autoComplete="username" required />
             </Field>
             <Field label="Senha">
-              <Input className="h-11" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+              <PasswordInput className="h-11" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
             </Field>
             <Button variant="gradient" size="lg" className="w-full" disabled={busy}>
               {busy ? <Loader2 className="animate-spin" /> : <KeyRound />}

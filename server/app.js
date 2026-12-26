@@ -1318,6 +1318,8 @@ function loginFailed(req, scope, who = req.ip) {
   if (loginFails.size > 5000) loginFails.delete(loginFails.keys().next().value);
 }
 
+// Login com usuario e senha (admin e cliente) NAO tem trava: o dono pediu para tirar (2026-12-26).
+// A trava abaixo fica so para quem tenta adivinhar codigos de link e de QR.
 // Na Vercel cada instancia tem sua propria memoria: os erros de login tambem ficam no banco (config "lock_..."),
 // por endereco (8 erros) e por usuario (20 erros, contra tentativas espalhadas por muitos enderecos).
 const USER_MAX_FAILS = 20;
@@ -1384,7 +1386,6 @@ export function createApp() {
     wrap(async (req, res) => {
       const username = String(req.body?.username || "").trim();
       const password = String(req.body?.password || "");
-      await guardLogin(req, "admin", username);
       let admin = await db().admins.findOne("username", username);
       if (!admin && (await db().admins.list()).length === 0) {
         // Admin apagado no Firestore com o servidor ja rodando: recria na hora.
@@ -1395,7 +1396,6 @@ export function createApp() {
         }
       }
       if (!admin || !bcrypt.compareSync(password, admin.password_hash)) {
-        await failLogin(req, "admin", username);
         console.warn(`[rtec] Login de admin recusado para "${username}": ${admin ? "senha incorreta" : "usuario nao existe"}`);
         throw new HttpError(401, "Usuario ou senha invalidos");
       }
@@ -2036,11 +2036,8 @@ export function createApp() {
   app.post(
     "/api/player/login",
     wrap(async (req, res) => {
-      const user = String(req.body?.username || "").slice(0, 200);
-      await guardLogin(req, "player", user);
       const c = await findClientByLogin(req.body?.username, req.body?.password);
       if (!c) {
-        await failLogin(req, "player", user);
         throw new HttpError(401, "Usuario ou senha invalidos");
       }
       if (!c.active) throw new HttpError(403, BLOCKED, "blocked");
@@ -2417,11 +2414,8 @@ export function createApp() {
   app.post(
     "/api/player/qr/approve-login",
     wrap(async (req, res) => {
-      const user = String(req.body?.username || "").slice(0, 200);
-      await guardLogin(req, "player", user);
       const c = await findClientByLogin(req.body?.username, req.body?.password);
       if (!c) {
-        await failLogin(req, "player", user);
         throw new HttpError(401, "Usuario ou senha invalidos");
       }
       await approveQr(req, res, c);

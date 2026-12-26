@@ -3,7 +3,7 @@ import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Loader2, LogIn } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/auth";
-import { Button, Field, Input } from "@/components/ui";
+import { Button, Field, Input, PasswordInput } from "@/components/ui";
 import Logo from "@/components/Logo";
 
 export default function Login() {
@@ -43,7 +43,7 @@ export default function Login() {
             <Input className="h-11" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoFocus required />
           </Field>
           <Field label="Senha">
-            <Input className="h-11" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+            <PasswordInput className="h-11" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
           </Field>
           <Button variant="gradient" size="lg" className="w-full" disabled={busy}>
             {busy ? <Loader2 className="animate-spin" /> : <LogIn />}

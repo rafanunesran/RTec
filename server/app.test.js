@@ -1908,17 +1908,12 @@ test("entrar com QR code: celular logado ou com senha aprova, a TV entra uma vez
   assert.equal(recusou.body.code, "qr_denied");
 });
 
-// Por ultimo: depois deste teste o endereco local fica bloqueado para login de admin por 15 minutos.
-test("muitas senhas erradas seguidas: o login espera um pouco", async () => {
+test("senhas erradas seguidas nao travam o login com espera", async () => {
   cookie = "";
-  let tries = 0;
-  while ((await call("POST", "/api/auth/login", { username: "admin", password: `chute${tries}` })).status === 401) tries++;
-  assert.ok(tries <= 8, "bloqueia em no maximo 8 erros");
-  const blocked = await call("POST", "/api/auth/login", { username: "admin", password: "secret123" });
-  assert.equal(blocked.status, 429);
-  assert.match(blocked.body.error, /Aguarde/);
-  const locks = (await (await import("./store/index.js")).getStore().config.list()).filter((d) => String(d.id).startsWith("lock_"));
-  assert.ok(locks.some((d) => d.count >= 8), "erros guardados no banco (valem em todas as instancias da Vercel)");
+  for (let i = 0; i < 12; i++) assert.equal((await call("POST", "/api/auth/login", { username: "admin", password: `chute${i}` })).status, 401);
+  assert.equal((await call("POST", "/api/auth/login", { username: "admin", password: "secret123" })).status, 200);
+  cookie = "";
+  for (let i = 0; i < 12; i++) assert.equal((await call("POST", "/api/player/login", { username: "ninguem", password: `chute${i}` })).status, 401);
 });
 
 test("clima do Inicio: local aproximado pelo IP (cabecalhos da Vercel)", async () => {

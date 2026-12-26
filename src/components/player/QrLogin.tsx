@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CheckCircle2, ExternalLink, Loader2, QrCode, RotateCw, Smartphone, Tv, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, isListExpired, type ClientProfile } from "@/lib/api";
-import { Button, Field, Input } from "@/components/ui";
+import { Button, Field, Input, PasswordInput } from "@/components/ui";
 import Logo from "@/components/Logo";
 import { isNativeApp } from "@/lib/pwa";
 
@@ -303,7 +303,7 @@ export function QrApprovePage() {
               <Input className="h-11" value={username} onChange={(e) => setUsername(e.target.value)} autoCapitalize="none" autoComplete="username" required />
             </Field>
             <Field label="Senha">
-              <Input className="h-11" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+              <PasswordInput className="h-11" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
             </Field>
             <Button variant="gradient" size="lg" className="w-full" disabled={busy}>
               {busy ? <Loader2 className="animate-spin" /> : <Tv />} Entrar no aparelho
