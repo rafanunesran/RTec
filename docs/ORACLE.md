@@ -73,6 +73,11 @@ legendas; o reprodutor pede ao servidor (`/api/player/subs`) a lista de legendas
 uma, o ffmpeg tira so o texto em WebVTT a partir do ponto atual (uma conexao a mais no fornecedor enquanto le).
 Titulo legendado liga sozinho a legenda em portugues. Limite de leituras ao mesmo tempo: `MAX_SUBS` (padrao 6).
 
+**Economizar dados** (player > Configuracoes): filme/episodio convertido na hora pelo ffmpeg para no maximo 720p
+(H.264 ~1,8 Mbit/s + AAC, menos de 1 GB por hora) em HLS (`/api/player/lite`), com pedacos de 6 s convertidos sob
+demanda (pular na barra de tempo recomeca a conversao dali). Pesa no processador: no maximo `MAX_LITE` videos ao
+mesmo tempo (padrao 3); sem vaga, o reprodutor toca o original e avisa. Pedacos ficam em /tmp/rtec-lite.
+
 O mesmo comando liga o **Pular intro** e o **Proximo EP nos creditos**: na primeira vez que alguem assiste um
 episodio, o servidor compara o audio do comeco e do fim com o episodio vizinho (um de cada vez, com o ffmpeg) e
 acha a abertura e os creditos. O resultado fica guardado no banco e vale para todos os clientes. Se depois dos

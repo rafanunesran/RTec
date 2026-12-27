@@ -6,6 +6,7 @@ import { watchFullscreenOrientation } from "@/lib/orientation";
 import { setWatching } from "@/lib/presence";
 import { tvScreenOn } from "@/lib/tvnav";
 import { embeddedSubs } from "@/lib/subs";
+import { liteLink } from "@/lib/datasaver";
 import { boostable, boostAttached, dropBoost, setBoost, setNativeBoost } from "@/lib/boost";
 
 type Stop = () => void;
@@ -16,7 +17,7 @@ class Unsupported extends Error {}
 export type HlsVideo = HTMLVideoElement & { hls?: import("hls.js").default };
 
 /** Liga a fonte ao <video> com o motor certo. Chama onFail quando a reproducao quebra. */
-async function attach(video: HTMLVideoElement, src: string, type: Channel["type"], onFail: (msg: string) => void): Promise<Stop> {
+async function attach(video: HTMLVideoElement, src: string, type: Channel["type"], onFail: (msg: string) => void, opts: { startAt?: number; slow?: boolean } = {}): Promise<Stop> {
   if (type === "hls") {
     const { default: Hls } = await import("hls.js");
     if (Hls.isSupported()) {
@@ -30,8 +31,11 @@ async function attach(video: HTMLVideoElement, src: string, type: Channel["type"
           errorRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
         },
       });
+      // Video convertido na hora (Economizar dados): o pedaco pode demorar uns segundos a mais para ficar pronto.
+      const slow = !!opts.slow;
       const hls = new Hls({
         enableWorker: true,
+        startPosition: opts.startAt && opts.startAt > 0 ? opts.startAt : -1,
         startFragPrefetch: true, // ja baixa o primeiro pedaco enquanto prepara o video
         lowLatencyMode: false,
         liveSyncDurationCount: 4,
@@ -40,9 +44,12 @@ async function attach(video: HTMLVideoElement, src: string, type: Channel["type"
         backBufferLength: 30, // sem limite a memoria das TVs enche e o video comeca a engasgar
         maxBufferHole: 0.5,
         nudgeMaxRetry: 6,
-        fragLoadPolicy: load(10000, 30000),
-        playlistLoadPolicy: load(10000, 15000),
-        manifestLoadPolicy: load(10000, 15000),
+        fragLoadPolicy: slow ? load(45000, 70000) : load(10000, 30000),
+        playlistLoadPolicy: slow ? load(30000, 40000) : load(10000, 15000),
+        // Servidor sem vaga para converter (503): passa logo para o original, sem ficar tentando.
+        manifestLoadPolicy: slow
+          ? { default: { maxTimeToFirstByteMs: 30000, maxLoadTimeMs: 40000, timeoutRetry: { maxNumRetry: 1, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 } } }
+          : load(10000, 15000),
       });
       let recovers: number[] = [];
       hls.on(Hls.Events.ERROR, (_e, data) => {
@@ -225,9 +232,13 @@ type Props = {
   fill?: boolean;
   /** Camadas por cima do video e por baixo dos avisos (carregando, erro). */
   children?: ReactNode;
+  /** Economizar dados: filme/episodio convertido para 720p pelo servidor de video (lib/datasaver.ts). */
+  lite?: boolean;
+  /** Com lite: "on" quando tocou convertido, "fallback" quando o servidor nao converteu e tocou o original. */
+  onLite?: (s: "on" | "fallback") => void;
 };
 
-export default function VideoPlayer({ channel, boost = false, onBoost, startAt = 0, onProgress, onEnded, className, fill = false, children }: Props) {
+export default function VideoPlayer({ channel, boost = false, onBoost, startAt = 0, onProgress, onEnded, className, fill = false, children, lite = false, onLite }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [state, setState] = useState<"idle" | "loading" | "playing" | "error">("idle");
   const [error, setError] = useState("");
@@ -251,8 +262,8 @@ export default function VideoPlayer({ channel, boost = false, onBoost, startAt =
   }, []);
 
   // Callbacks em ref: trocar a funcao nao reinicia o video.
-  const cb = useRef({ onProgress, onEnded, startAt });
-  cb.current = { onProgress, onEnded, startAt };
+  const cb = useRef({ onProgress, onEnded, startAt, onLite });
+  cb.current = { onProgress, onEnded, startAt, onLite };
 
   const nativeOn = useRef(false);
   useEffect(
@@ -308,7 +319,10 @@ export default function VideoPlayer({ channel, boost = false, onBoost, startAt =
     carry.current = null;
     // Caminhos, em ordem: o link do canal, pelo servidor de video, o outro formato (HLS <-> MPEG-TS) e depois
     // o mesmo titulo nas outras listas do cliente ("more"), cada uma com seus planos B.
-    const paths: { src: string; type: Channel["type"]; label: string; list: number; aac?: boolean }[] = [];
+    const paths: { src: string; type: Channel["type"]; label: string; list: number; aac?: boolean; lite?: boolean }[] = [];
+    // Economizar dados: primeiro a versao convertida (720p) pelo servidor de video; sem vaga nele, o original.
+    const liteSrc = lite && !live ? liteLink(channel, resume ? resume.at : cb.current.startAt) : "";
+    if (liteSrc) paths.push({ src: liteSrc, type: "hls", label: "servidor economizando dados", list: 0, lite: true });
     [channel, ...(channel.more || [])].forEach((s, n) => {
       const list = n ? `lista ${n + 1}, ` : "";
       if (s.src) paths.push({ src: s.src, type: s.type, label: `${list}direto`, list: n });
@@ -319,7 +333,7 @@ export default function VideoPlayer({ channel, boost = false, onBoost, startAt =
     const aacSrc = aacLink(channel);
     if (aacSrc) paths.push({ src: aacSrc, type: "mpegts", label: "servidor com o som convertido", list: -1, aac: true });
     let step = resume?.step ?? 0;
-    let active = { src: resume?.src ?? channel.src, type: resume?.type ?? channel.type };
+    let active = resume ? { src: resume.src, type: resume.type } : liteSrc ? { src: liteSrc, type: "hls" as Channel["type"] } : { src: channel.src, type: channel.type };
     // Ponto para continuar (filmes/episodios): comeca no salvo e acompanha o video. Se o caminho cair e o
     // reprodutor recarregar (mesmo link ou plano B), volta de onde estava, e nao do inicio/ponto salvo.
     let seekTo = resume ? resume.at : cb.current.startAt;
@@ -335,6 +349,7 @@ export default function VideoPlayer({ channel, boost = false, onBoost, startAt =
       remount(true);
       return true;
     };
+    let liteSaid = false;
     let playedAt = 0; // quando comecou a tocar (para saber se a queda foi depois de funcionar)
     let reconnects = 0;
     let vodRetries = 0; // filme/episodio que ja tocou e caiu: tenta o mesmo caminho antes do plano B
@@ -389,8 +404,11 @@ export default function VideoPlayer({ channel, boost = false, onBoost, startAt =
       };
       watchdog = setTimeout(timeout, live ? 15000 : 25000);
       delete video.dataset.acodec;
+      const isLite = !!liteSrc && src === liteSrc;
+      if (isLite) video.dataset.lite = "1";
+      else delete video.dataset.lite;
       try {
-        const s = await attach(video, src, type, fail);
+        const s = await attach(video, src, type, fail, isLite ? { startAt: seekTo, slow: true } : {});
         if (cancelled) return s();
         stop = s;
         tryPlay();
@@ -487,6 +505,10 @@ export default function VideoPlayer({ channel, boost = false, onBoost, startAt =
         return;
       }
       playedAt ||= Date.now();
+      if (liteSrc && !liteSaid) {
+        liteSaid = true;
+        cb.current.onLite?.(active.src === liteSrc ? "on" : "fallback");
+      }
       setState("playing");
       setHint("");
       // Audio Dolby ja identificado pelo mpegts.js e que este navegador nao toca: nem espera os 5 s.
@@ -574,7 +596,8 @@ export default function VideoPlayer({ channel, boost = false, onBoost, startAt =
     let off: (() => void) | undefined;
     const onMeta = () => {
       // hls.js e mpegts.js tocam por MediaSource (link blob:): ali as legendas vem pelo proprio motor.
-      if (off || (video as HlsVideo).hls || video.currentSrc.startsWith("blob:")) return;
+      // Na versao convertida (Economizar dados) o arquivo original continua com as legendas: le de la.
+      if (off || (!video.dataset.lite && ((video as HlsVideo).hls || video.currentSrc.startsWith("blob:")))) return;
       off = embeddedSubs(video, channel);
     };
     video.addEventListener("loadedmetadata", onMeta);

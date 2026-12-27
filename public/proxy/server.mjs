@@ -8,6 +8,8 @@ import { Readable } from "node:stream";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const SECRET = process.env.PROXY_SECRET;
 const PORT = Number(process.env.PORT || 8080);
@@ -211,6 +213,226 @@ function subsTrack(u, i, t, req, res) {
   });
   req.on("close", stop);
   res.on("close", stop);
+}
+
+// ---------- Economizar dados: filme/episodio convertido para 720p na hora ----------
+// O fornecedor manda um formato so (as vezes 1080p/4K com 3 GB por episodio). Com "Economizar dados" ligado no
+// player, /api/player/lite entrega o mesmo arquivo convertido pelo ffmpeg para no maximo 720p (H.264 + AAC, ~1,8
+// Mbit/s, menos de 1 GB por hora) em HLS: uma lista com todos os pedacos de 6 s (o player sabe a duracao e a
+// barra de tempo funciona) e cada pedaco convertido sob demanda. Um ffmpeg por sessao converte em sequencia, para
+// quando estiver ~50 s a frente do que o aparelho pediu e recomeca do ponto certo quando a pessoa pula para longe.
+// Converter video pesa no processador: no maximo MAX_LITE sessoes ao mesmo tempo (as outras tocam o original).
+const MAX_LITE = Number(process.env.MAX_LITE || 3);
+const LITE_SEG = 6; // segundos por pedaco
+const LITE_AHEAD = 8; // pedacos prontos a frente do ultimo pedido (depois disso o ffmpeg pausa)
+const LITE_IDLE_MS = 90_000; // sessao sem pedidos ha 1,5 min e encerrada
+const LITE_DIR = path.join(os.tmpdir(), "rtec-lite");
+const liteSessions = new Map(); // chave -> sessao
+const durCache = new Map(); // link -> { at, dur }
+
+export function liteArgs(u, n, dir) {
+  return [
+    "-loglevel", "error", "-nostdin",
+    ...netArgs,
+    "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+    ...(n > 0 ? ["-ss", String(n * LITE_SEG)] : []),
+    "-i", u,
+    "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+    // No maximo 720p (video menor fica do tamanho que esta); 10 bits/HEVC vira H.264 comum, que tudo toca.
+    "-vf", "scale=-2:'min(720,ih)':flags=bicubic,format=yuv420p",
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-maxrate", "1800k", "-bufsize", "3600k",
+    "-profile:v", "high", "-level", "4.0",
+    // Quadro-chave so a cada 6 s certinho: cada pedaco comeca exatamente no tempo que a lista diz.
+    "-g", "1000", "-sc_threshold", "0", "-force_key_frames", `expr:gte(t,n_forced*${LITE_SEG})`,
+    "-c:a", "aac", "-ac", "2", "-b:a", "128k",
+    // Tempo do filme mantido: comecando no meio, o pedaco N continua no segundo N x 6.
+    ...(n > 0 ? ["-output_ts_offset", String(n * LITE_SEG)] : []),
+    "-f", "hls", "-hls_time", String(LITE_SEG - 0.1), "-hls_list_size", "0", "-hls_flags", "temp_file",
+    "-start_number", String(n), "-hls_segment_filename", path.join(dir, "seg_%d.ts"), path.join(dir, "ff.m3u8"),
+  ];
+}
+
+const segFile = (sess, n) => path.join(sess.dir, `seg_${n}.ts`);
+
+function liteStop(sess) {
+  if (!sess.ff) return;
+  const ff = sess.ff;
+  sess.ff = null;
+  try {
+    ff.kill("SIGCONT");
+    ff.kill("SIGKILL");
+  } catch {
+    /* ja saiu */
+  }
+}
+
+function liteClose(key) {
+  const sess = liteSessions.get(key);
+  if (!sess) return;
+  liteSessions.delete(key);
+  liteStop(sess);
+  clearInterval(sess.timer);
+  fs.rm(sess.dir, { recursive: true, force: true }, () => {});
+}
+
+/** (Re)comeca a conversao no pedaco n. */
+function liteStart(sess, n) {
+  liteStop(sess);
+  sess.start = n;
+  sess.paused = false;
+  sess.error = "";
+  sess.ended = false;
+  let err = "";
+  const ff = spawn("ffmpeg", liteArgs(sess.u, n, sess.dir), { stdio: ["ignore", "ignore", "pipe"] });
+  sess.ff = ff;
+  ff.stderr.on("data", (d) => (err = (err + d).slice(-300)));
+  ff.on("error", () => {
+    if (sess.ff === ff) sess.error = "ffmpeg nao instalado";
+  });
+  ff.on("close", (code) => {
+    if (sess.ff !== ff) return; // foi trocado por outro (pulo na barra de tempo)
+    sess.ff = null;
+    if (code) {
+      sess.error = err.trim().slice(0, 200) || `ffmpeg saiu com ${code}`;
+      console.warn(`[lite] ${new URL(sess.u).host}: ${sess.error}`);
+    } else sess.ended = true;
+  });
+}
+
+/** A cada segundo: pausa o ffmpeg quando esta muito a frente, continua quando o aparelho alcanca, limpa o velho. */
+function liteTick(key) {
+  const sess = liteSessions.get(key);
+  if (!sess) return;
+  if (Date.now() - sess.at > LITE_IDLE_MS) return liteClose(key);
+  if (sess.ff) {
+    const ahead = liteFrontier(sess) > sess.last + LITE_AHEAD;
+    if (ahead !== sess.paused) {
+      try {
+        sess.ff.kill(ahead ? "SIGSTOP" : "SIGCONT");
+        sess.paused = ahead;
+      } catch {
+        /* ja saiu */
+      }
+    }
+  }
+  fs.readdir(sess.dir, (e, files) => {
+    if (e) return;
+    for (const f of files) {
+      const m = /^seg_(\d+)\.ts$/.exec(f);
+      if (m && (Number(m[1]) < sess.last - 3 || Number(m[1]) > sess.last + 40)) fs.rm(path.join(sess.dir, f), { force: true }, () => {});
+    }
+  });
+}
+
+async function liteDuration(u) {
+  const hit = durCache.get(u);
+  if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.dur;
+  const out = await run("ffprobe", ["-v", "error", ...netArgs, "-rw_timeout", "15000000", "-show_entries", "format=duration", "-of", "csv=p=0", u], { timeoutMs: 25_000 });
+  const dur = Number(String(out).trim()) || 0;
+  if (dur > 0) {
+    durCache.set(u, { at: Date.now(), dur });
+    if (durCache.size > 500) durCache.delete(durCache.keys().next().value);
+  }
+  return dur;
+}
+
+/** Lista HLS com todos os pedacos (tipo VOD): o player sabe a duracao e pode pular para qualquer ponto. */
+export function litePlaylist(dur, query) {
+  const count = Math.ceil(dur / LITE_SEG - 0.01);
+  const lines = ["#EXTM3U", "#EXT-X-VERSION:3", `#EXT-X-TARGETDURATION:${LITE_SEG}`, "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:VOD"];
+  for (let n = 0; n < count; n++) {
+    const len = Math.min(LITE_SEG, dur - n * LITE_SEG);
+    lines.push(`#EXTINF:${len.toFixed(3)},`, `/api/player/lite?${query}&n=${n}`);
+  }
+  lines.push("#EXT-X-ENDLIST", "");
+  return lines.join("\n");
+}
+
+const liteKey = (u, c) => crypto.createHash("sha1").update(`${c}|${u}`).digest("hex").slice(0, 20);
+
+/** /api/player/lite?u&c&e&s: a lista (com &t=segundo para ja comecar a converter dali); &n=N: o pedaco N. */
+async function lite(u, url, req, res) {
+  const c = url.searchParams.get("c") || "";
+  const key = liteKey(u, c);
+  let sess = liteSessions.get(key);
+  const nParam = url.searchParams.get("n");
+
+  if (nParam === null) {
+    if (!sess) {
+      // A mesma conta abriu outro video: a sessao antiga (parada ha 15 s) sai e libera a vaga.
+      for (const [k, s] of liteSessions) if (s.c === c && Date.now() - s.at > 15_000) liteClose(k);
+      if (liteSessions.size >= MAX_LITE) return send(res, 503, "Servidor ocupado convertendo outros videos");
+    }
+    let dur;
+    try {
+      dur = sess?.dur || (await liteDuration(u));
+    } catch (err) {
+      return send(res, 502, `Nao consegui abrir o video: ${String(err.message || err).slice(0, 150)}`);
+    }
+    if (!(dur > 0)) return send(res, 422, "Video sem duracao (ao vivo?): nao da para converter");
+    sess = liteSessions.get(key);
+    if (!sess) {
+      if (liteSessions.size >= MAX_LITE) return send(res, 503, "Servidor ocupado convertendo outros videos");
+      const dir = path.join(LITE_DIR, key);
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.mkdirSync(dir, { recursive: true });
+      sess = { u, c, dir, dur, at: Date.now(), last: 0, start: 0, ff: null, paused: false, error: "", ended: false };
+      sess.timer = setInterval(() => liteTick(key), 1000);
+      sess.timer.unref?.();
+      liteSessions.set(key, sess);
+    }
+    sess.at = Date.now();
+    // Ja comeca a converter de onde a pessoa parou: o primeiro pedaco fica pronto mais rapido.
+    const t = Math.max(0, Math.min(dur - 1, Number(url.searchParams.get("t")) || 0));
+    const first = Math.floor(t / LITE_SEG);
+    if (!sess.ff && !fs.existsSync(segFile(sess, first))) {
+      sess.last = first;
+      liteStart(sess, first);
+    }
+    const q = new URLSearchParams();
+    for (const k of ["u", "c", "e", "s"]) q.set(k, url.searchParams.get(k) || "");
+    res.writeHead(200, { "Content-Type": "application/vnd.apple.mpegurl", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" });
+    return res.end(litePlaylist(dur, q.toString()));
+  }
+
+  const n = Number(nParam);
+  if (!sess) return send(res, 410, "Sessao encerrada: abra o video de novo");
+  if (!Number.isInteger(n) || n < 0 || n * LITE_SEG >= sess.dur) return send(res, 400, "Pedaco invalido");
+  sess.at = Date.now();
+  const file = segFile(sess, n);
+  if (!fs.existsSync(file)) {
+    // Fora do trecho que o ffmpeg esta convertendo (pulo na barra de tempo): recomeca dali.
+    const near = sess.ff && n >= sess.start && n <= liteFrontier(sess) + 2;
+    sess.last = n;
+    if (!near) liteStart(sess, n);
+    else if (sess.paused) {
+      sess.ff.kill("SIGCONT");
+      sess.paused = false;
+    }
+  }
+  sess.last = n;
+  let gone = false;
+  req.on("close", () => (gone = true));
+  const until = Date.now() + 60_000;
+  while (!fs.existsSync(file)) {
+    if (gone) return;
+    if (!sess.ff && (sess.error || sess.ended)) return send(res, 502, sess.error || "Conversao terminou antes deste pedaco");
+    if (Date.now() > until) return send(res, 504, "A conversao esta demorando demais");
+    await new Promise((r) => setTimeout(r, 150));
+    sess.at = Date.now();
+  }
+  fs.readFile(file, (err, buf) => {
+    if (err) return send(res, 404, "Pedaco nao encontrado");
+    res.writeHead(200, { "Content-Type": "video/mp2t", "Content-Length": buf.length, "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" });
+    res.end(buf);
+  });
+}
+
+/** Proximo pedaco que o ffmpeg ainda vai entregar (o primeiro que falta desde onde ele comecou). */
+function liteFrontier(sess) {
+  let k = Math.max(sess.start, sess.last - 3);
+  while (fs.existsSync(segFile(sess, k))) k++;
+  return k;
 }
 
 // ---------- Pular intro / Proximo EP: abertura e creditos achados pelo audio ----------
@@ -494,6 +716,7 @@ async function statusRoute(url, res) {
     ffmpeg: { installed: ff.installed, version: ff.version, fingerprint: ff.fingerprint },
     streaming,
     aac: aacRunning,
+    lite: { sessions: liteSessions.size, max: MAX_LITE },
     marks: { queue: markQueue.length, busy: markBusy, ...markStats },
     update_log: updateLog(),
     monitor: { panel: PANEL_URL, ...monitor },
@@ -563,7 +786,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/health") return send(res, 200, "ok");
   // Quantos videos passam por aqui agora (a atualizacao automatica espera chegar a 0 para reiniciar).
   // So para quem esta na propria maquina (o que vem da internet passa pelo Caddy, com X-Forwarded-For).
-  if (url.pathname === "/active" && !req.headers["x-forwarded-for"]) return send(res, 200, String(streaming));
+  if (url.pathname === "/active" && !req.headers["x-forwarded-for"]) return send(res, 200, String(streaming + liteSessions.size));
   if (req.method === "OPTIONS") {
     res.writeHead(204, { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "Range", "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS" });
     return res.end();
@@ -572,7 +795,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === "/api/player/status") return statusRoute(url, res);
   if (url.pathname === "/api/player/ping") return pingRoute(url, res);
   if (url.pathname === "/api/player/online") return onlineRoute(url, res);
-  if (!["/api/player/proxy", "/api/player/aac", "/api/player/subs"].includes(url.pathname)) return send(res, 404, "not found");
+  if (!["/api/player/proxy", "/api/player/aac", "/api/player/subs", "/api/player/lite"].includes(url.pathname)) return send(res, 404, "not found");
   const { c, e, s } = Object.fromEntries(url.searchParams);
   const token = url.searchParams.get("u") || "";
   const u = valid(c, e, token, s) ? open(token) : "";
@@ -583,6 +806,7 @@ const server = http.createServer(async (req, res) => {
     if (!Number.isInteger(i) || i < 0 || i > 99) return send(res, 400, "Legenda invalida");
     return subsTrack(u, i, Math.max(0, Number(url.searchParams.get("t")) || 0), req, res);
   }
+  if (url.pathname === "/api/player/lite") return lite(u, url, req, res);
   streaming++;
   res.once("close", () => streaming--);
   if (url.pathname === "/api/player/aac") return aac(u, req, res);

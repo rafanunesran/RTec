@@ -27,6 +27,7 @@ import { singleVersion, sourceLabels } from "@/lib/versions";
 import { cn } from "@/lib/utils";
 import { fraction, resumeAt, saveProgress, WATCHED_AT } from "@/lib/progress";
 import VideoPlayer, { type BoostState } from "@/components/VideoPlayer";
+import { liteLink, onMobileData, saveSaverMode, saverActive, saverMode, watchConnection, type SaverMode } from "@/lib/datasaver";
 import { readTracks, setAudioTrack, setTextTrack, type Track } from "@/lib/tracks";
 import { boostSaved, saveBoost } from "@/lib/boost";
 import { restorePortrait } from "@/lib/orientation";
@@ -145,6 +146,8 @@ export default function PlayerOverlay({
   const [fs, setFs] = useState(false);
   const [scrub, setScrub] = useState<number | null>(null); // posicao sendo escolhida na barra de tempo
   const [fill, setFill] = useState(fillSaved); // preencher a tela (sem faixas pretas)
+  const [saver, setSaver] = useState<SaverMode>(saverMode); // Economizar dados (lib/datasaver.ts)
+  const [, setNet] = useState(0); // trocou Wi-Fi <-> dados moveis
   const pinch = useRef<number | null>(null); // distancia inicial do gesto de pinca
   const scrubTimer = useRef<ReturnType<typeof setTimeout>>();
   const playRef = useRef<HTMLButtonElement>(null);
@@ -176,6 +179,31 @@ export default function PlayerOverlay({
   const video = () => rootRef.current?.querySelector("video") ?? null;
   const isVod = channel.kind !== "live" && channel.kind !== "radio";
   const canSeek = isVod && st.dur > 0;
+  const canSave = isVod && !!liteLink(channel);
+  const lite = canSave && saverActive(saver);
+  // "So nos dados moveis": saiu do Wi-Fi (ou voltou) com o video aberto, troca a qualidade do mesmo ponto.
+  useEffect(() => {
+    if (saver !== "mobile" || !canSave) return;
+    return watchConnection(() => {
+      const v = video();
+      if (v && v.duration > 0) switchAt.current = { id: channel.id, at: v.currentTime };
+      setNet((n) => n + 1);
+    });
+  }, [saver, canSave, channel.id]);
+  const changeSaver = (m: SaverMode) => {
+    const v = video();
+    if (v && isVod && v.duration > 0) {
+      saveProgress(channel, v.currentTime, v.duration);
+      switchAt.current = { id: channel.id, at: v.currentTime };
+    }
+    saveSaverMode(m);
+    setSaver(m);
+    setPanel(null);
+    if (!saverActive(m)) say(m === "mobile" ? "Economiza só nos dados móveis (agora está no Wi-Fi)" : "Qualidade original");
+  };
+  const onLite = useCallback((s: "on" | "fallback") => {
+    say(s === "on" ? "Economizando dados: vídeo em até 720p" : "Servidor ocupado agora: tocando na qualidade original");
+  }, []);
 
   const togglePlay = () => {
     const v = video();
@@ -640,8 +668,10 @@ export default function PlayerOverlay({
       onPointerDown={(e) => (tap.current.type = e.pointerType)}
     >
       <VideoPlayer
-        key={`${channel.id}|${channel.tag || ""}`}
+        key={`${channel.id}|${channel.tag || ""}|${lite ? "lite" : ""}`}
         channel={channel}
+        lite={lite}
+        onLite={onLite}
         boost={boost}
         onBoost={onBoost}
         startAt={!isVod ? 0 : switchAt.current?.id === channel.id ? switchAt.current.at : resumeAt(channel)}
@@ -938,6 +968,8 @@ export default function PlayerOverlay({
       {panel === "tracks" && (
         <TracksPanel
           tracks={tracks}
+          saver={canSave ? saver : undefined}
+          onSaver={changeSaver}
           versions={versions}
           current={channel.tag ?? versions?.[0]?.tag}
           sources={channel.more?.length && onSource ? sourceLabels(channel) : null}
@@ -1142,6 +1174,8 @@ export function ListPanel({
 
 export function TracksPanel({
   tracks,
+  saver,
+  onSaver,
   versions,
   current,
   onVersion,
@@ -1163,6 +1197,9 @@ export function TracksPanel({
   onAudio: (id: number) => void;
   onText: (id: number) => void;
   onClose: () => void;
+  /** Economizar dados (so filme/episodio com servidor de video). */
+  saver?: SaverMode;
+  onSaver?: (m: SaverMode) => void;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1193,6 +1230,18 @@ export function TracksPanel({
             {sources.map((l, n) => row({ id: 100 + n, label: l, active: n === 0 }, () => n > 0 && onSource(n)))}
           </div>
         )}
+        {saver && onSaver && (
+          <div className="space-y-1">
+            <div className="px-1 text-xs font-semibold uppercase tracking-wider text-white/50">Economizar dados</div>
+            {row({ id: 200, label: "Desligado (qualidade original)", active: saver === "off" }, () => saver !== "off" && onSaver("off"))}
+            {row({ id: 201, label: "Ligado (até 720p)", active: saver === "on" }, () => saver !== "on" && onSaver("on"))}
+            {(MOBILE_KNOWN || saver === "mobile") && row({ id: 202, label: "Só nos dados móveis (4G/5G)", active: saver === "mobile" }, () => saver !== "mobile" && onSaver("mobile"))}
+            <p className="px-3 py-1 text-xs leading-relaxed text-white/55">
+              O servidor converte o vídeo para até 720p: gasta cerca de um terço dos dados. Pular para outro ponto demora uns segundos a mais.
+              {saver === "mobile" && (onMobileData() ? " Agora: dados móveis, economizando." : " Agora: Wi-Fi, qualidade original.")}
+            </p>
+          </div>
+        )}
         {/* Sempre aparece: com uma faixa so (ou nenhuma informada), mostra a unica que existe. */}
         <div className="space-y-1">
           <div className="px-1 text-xs font-semibold uppercase tracking-wider text-white/50">Áudio</div>
@@ -1208,6 +1257,9 @@ export function TracksPanel({
     </SidePanel>
   );
 }
+
+/** O aparelho informa se esta no Wi-Fi ou nos dados moveis (Android); no iPhone/PC nao da para saber. */
+const MOBILE_KNOWN = typeof navigator !== "undefined" && typeof (navigator as Navigator & { connection?: { type?: string } }).connection?.type === "string";
 
 /** Situacao das legendas de dentro do arquivo, quando nenhuma aparece na lista. */
 const SUBS_NOTE: Record<string, string> = {

@@ -15,6 +15,7 @@ type Status = {
   ffmpeg?: { installed: boolean; version: string; fingerprint: boolean };
   streaming?: number;
   aac?: number;
+  lite?: { sessions: number; max: number };
   marks?: { queue: number; busy: boolean; done: number; found: number; errors: number; last_error: string; last_at: string };
   update_log?: string[];
   /** Ultimas recusas do fornecedor (401/403/404...) a pedidos do servidor de video. */
@@ -87,6 +88,11 @@ export default function VideoServerCard() {
             {ff?.fingerprint ? "pronto" : "indisponível"}
           </Row>
           <Row label="Vídeos passando agora">{st.streaming ?? 0}</Row>
+          {st.lite && (
+            <Row label="Economizar dados (convertendo para 720p)">
+              {st.lite.sessions} de {st.lite.max} vagas em uso
+            </Row>
+          )}
           {m && (
             <>
               <Row label="Análises de episódios">
