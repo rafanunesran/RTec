@@ -4,6 +4,7 @@ import {
   Clapperboard,
   Download,
   FileText,
+  Gauge,
   Link2,
   Lock,
   LogOut,
@@ -22,6 +23,7 @@ import { Button, Dialog, Field, Input, Switch } from "@/components/ui";
 import { canDetectMobileData, setWifiOnly, useDownloadsEnabled, wifiOnly } from "@/lib/downloads";
 import { ConnectionsDialog, DevicesDialog } from "@/components/player/Devices";
 import SaverTitlesDialog from "@/components/player/SaverTitles";
+import { saveSaverMode, saverMode, type SaverMode } from "@/lib/datasaver";
 
 export default function SettingsDialog({
   open,
@@ -180,6 +182,8 @@ export default function SettingsDialog({
               <Clapperboard /> Títulos da proteção de tela
             </Button>
           </section>
+
+          <DataSaverSection />
 
           <section className="rounded-xl border p-4">
             <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
@@ -377,5 +381,36 @@ function Info({
         </div>
       )}
     </div>
+  );
+}
+
+/** Economizar dados nos filmes/episodios (mesma escolha do player > Configuracoes; lib/datasaver.ts). */
+function DataSaverSection() {
+  const [mode, setMode] = useState<SaverMode>(saverMode);
+  const pick = (m: SaverMode) => {
+    saveSaverMode(m);
+    setMode(m);
+  };
+  const options: [SaverMode, string][] = [
+    ["off", "Desligado"],
+    ["on", "Ligado (até 720p)"],
+    ...(canDetectMobileData() || mode === "mobile" ? ([["mobile", "Só nos dados móveis"]] as [SaverMode, string][]) : []),
+  ];
+  return (
+    <section className="rounded-xl border p-4">
+      <h3 className="mb-1 flex items-center gap-2 text-sm font-semibold">
+        <Gauge className="h-4 w-4 text-primary" /> Economizar dados
+      </h3>
+      <p className="mb-3 text-sm text-muted-foreground">
+        Filmes e episódios convertidos pelo servidor para até 720p: gasta cerca de um terço dos dados. Vale para este aparelho; também dá para trocar no player, em Configurações.
+      </p>
+      <div className={`grid gap-2 ${options.length === 3 ? "sm:grid-cols-3" : "grid-cols-2"}`}>
+        {options.map(([m, label]) => (
+          <Button key={m} variant={mode === m ? "default" : "outline"} aria-pressed={mode === m} onClick={() => pick(m)}>
+            {label}
+          </Button>
+        ))}
+      </div>
+    </section>
   );
 }
